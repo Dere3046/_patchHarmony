@@ -23,7 +23,7 @@
 #include "ds_hook.h"
 #include "ghost.h"
 #include "vendor_syms.h"
-#include "hk_inline.h"
+#include "hk_api.h"
 
 /* 6.18 builds with -Wmissing-prototypes */
 __nocfi noinline struct task_struct *dlc_ftbv_wrap(pid_t vnr);
@@ -62,7 +62,7 @@ static bool dlc_ghost_match_module(const char *name)
 	return strncmp(name, dlc_ghost_match, n) == 0;
 }
 
-static inline bool dlc_ghost_is_vendor(unsigned long ret_ip)
+static __nocfi inline bool dlc_ghost_is_vendor(unsigned long ret_ip)
 {
 	unsigned long page = ret_ip & PAGE_MASK;
 	struct module *mod;
@@ -112,7 +112,7 @@ __nocfi noinline struct task_struct *dlc_ftbv_wrap(pid_t vnr)
 	struct task_struct *task = NULL;
 	bool is_vendor = false;
 
-	orig = READ_ONCE(dlc_ftbv_orig);
+	orig = ds_hook_call_orig(&dlc_ftbv_hook, dlc_ftbv_orig);
 	if (likely(orig))
 		task = orig(vnr);
 
@@ -355,27 +355,27 @@ int dlc_ghost_init(void)
 	 * engine cannot drive, the feature degrades instead of panicking
 	 */
 	{
-		struct hk_inline_probe probe;
+		struct hk_inspect_info info = HK_INSPECT_INIT;
 
-		memset(&probe, 0, sizeof(probe));
-		if (!hk_inline_probe("find_task_by_vpid", &probe) &&
-		    probe.state != HK_INLINE_PLAIN) {
+		if (!hk_inspect("find_task_by_vpid", 0, HK_INSPECT_F_INLINE,
+				&info) &&
+		    info.addr && info.inline_state != HK_INLINE_PLAIN) {
 			pr_err("[E] [droid_lkm_vendor] ghost: find_task_by_vpid entry state %d (%s) target 0x%lx, inline hook refused\n",
-			       probe.state, probe.reason ? probe.reason : "?",
-			       probe.target);
+			       info.inline_state,
+			       info.inline_reason ? info.inline_reason : "?",
+			       info.target);
 			dlc_ghost_ready = false;
 			return -EOPNOTSUPP;
 		}
 	}
 
-	ret = ds_hook_install(&dlc_ftbv_hook, "find_task_by_vpid", "dlc_ftbv_wrap");
+	ret = ds_hook_install(&dlc_ftbv_hook, "find_task_by_vpid",
+			      "dlc_ftbv_wrap", (void **)&dlc_ftbv_orig);
 	if (ret) {
 		pr_err("[E] [droid_lkm_vendor] ghost: hook find_task_by_vpid failed %d\n", ret);
 		dlc_ghost_ready = false;
 		return ret;
 	}
-	smp_wmb();
-	WRITE_ONCE(dlc_ftbv_orig, (typeof(dlc_ftbv_orig))dlc_ftbv_hook.orig);
 	pr_info("[I] [droid_lkm_vendor] ghost: find_task_by_vpid hooked, match=%s\n",
 		dlc_ghost_match ? dlc_ghost_match : "");
 	return 0;

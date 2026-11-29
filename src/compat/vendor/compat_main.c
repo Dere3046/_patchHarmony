@@ -20,7 +20,8 @@ static unsigned long __nocfi dlc_hk_resolve(const char *name)
 	return ds_compat_sym(name);
 }
 
-static const struct hk_cfg dlc_hk_cfg = {
+static const struct hk_env dlc_hk_env = {
+	.size = sizeof(dlc_hk_env),
 	.resolve = dlc_hk_resolve,
 };
 
@@ -33,9 +34,9 @@ static int __init droid_lkm_vendor_init(void)
 		return ret;
 	dlc_vendor_syms_init();
 
-	ret = hk_init(&dlc_hk_cfg);
+	ret = hk_env_init(&dlc_hk_env);
 	if (ret) {
-		pr_err("[E] [droid_lkm_vendor] hk_init failed: %d\n", ret);
+		pr_err("[E] [droid_lkm_vendor] hk_env_init failed: %d\n", ret);
 		return ret;
 	}
 
@@ -48,7 +49,7 @@ static int __init droid_lkm_vendor_init(void)
 		pr_err("[E] [droid_lkm_vendor] ghost: refusing to load, hook not installed (%d); ghost=0 turns the fixup off\n",
 		       ret);
 		ds_hook_exit();
-		hk_exit();
+		hk_env_exit();
 		ds_compat_layout_exit();
 		return ret;
 	}
@@ -64,7 +65,7 @@ static void __exit droid_lkm_vendor_exit(void)
 	dlc_ddl_hit_exit();
 	dlc_ghost_exit();
 	ds_hook_exit();
-	hk_exit();
+	hk_env_exit();
 	ds_compat_layout_exit();
 }
 

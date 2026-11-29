@@ -420,7 +420,8 @@ void droid_lkm_reset_task_ns_refs(void)
 				droid_lkm_nsproxy_set_pid_ns_for_children(
 					nsp, &init_pid_ns);
 			}
-			if (droid_lkm_ipcns_is_ours(droid_lkm_nsproxy_ipc_ns(nsp)))
+			if (!droid_lkm_ipcns_is_kernel_owned() &&
+			    droid_lkm_ipcns_is_ours(droid_lkm_nsproxy_ipc_ns(nsp)))
 				droid_lkm_nsproxy_set_ipc_ns(nsp, NULL);
 		}
 		task_unlock(t);

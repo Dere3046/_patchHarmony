@@ -100,7 +100,8 @@ static unsigned long __nocfi droid_lkm_hk_resolve(const char *name)
  * every write takes. the slot_on parameter brings the slot path back for a
  * kernel that allows it
  */
-static struct hk_cfg droid_lkm_hk_cfg = {
+static struct hk_env droid_lkm_hk_env = {
+	.size = sizeof(droid_lkm_hk_env),
 	.resolve = droid_lkm_hk_resolve,
 	.write = hk_write_kernel,
 };
@@ -135,9 +136,9 @@ static int __init droid_lkm_init(void)
 	if (ret)
 		goto err_layout;
 
-	ret = hk_init(&droid_lkm_hk_cfg);
+	ret = hk_env_init(&droid_lkm_hk_env);
 	if (ret) {
-		droid_lkm_err("hk_init failed: %d\n", ret);
+		droid_lkm_err("hk_env_init failed: %d\n", ret);
 		goto err_layout;
 	}
 	/*
@@ -208,6 +209,7 @@ static int __init droid_lkm_init(void)
 	if (!ds_hook_critical_ok() && !ds_hook_degrade_enabled()) {
 		droid_lkm_err("a container critical hook did not install, refusing to load: pass degrade=1 to run without it\n");
 		ret = -EOPNOTSUPP;
+		droid_lkm_status_exit();
 		goto err_slot;
 	}
 
@@ -228,7 +230,7 @@ err_pidns:
 	droid_lkm_pidns_exit();
 err_hk:
 	ds_hook_exit();
-	hk_exit();
+	hk_env_exit();
 err_layout:
 	droid_lkm_layout_exit();
 	return ret;
@@ -253,7 +255,7 @@ static void __exit droid_lkm_exit(void)
 	droid_lkm_pidns_exit();
 	droid_lkm_keepalive_release();
 	ds_hook_exit();
-	hk_exit();
+	hk_env_exit();
 	droid_lkm_layout_exit();
 	droid_lkm_info("unloaded\n");
 }

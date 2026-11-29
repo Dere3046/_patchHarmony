@@ -214,7 +214,8 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_status_wrap(struct seq_file *m,
 {
 	int ret;
 
-	ret = droid_lkm_status_orig(m, ns, pid, task);
+	ret = ds_hook_call_orig(&droid_lkm_status_hook, droid_lkm_status_orig)(
+		m, ns, pid, task);
 	ds_hook_leave(&droid_lkm_status_hook);
 	if (ret || !task || !pid)
 		return ret;
@@ -279,13 +280,15 @@ int droid_lkm_status_init(void)
 	}
 
 	ret = ds_hook_install_text(&droid_lkm_status_hook, "proc_pid_status",
-				   "droid_lkm_status_wrap");
+				   "droid_lkm_status_wrap",
+				   (void **)&droid_lkm_status_orig);
 	if (ret) {
 		droid_lkm_warn("NSpid emulation: proc_pid_status text route refused (%d), trying kprobe\n",
 			       ret);
 		ret = ds_hook_install_kprobe(&droid_lkm_status_hook,
 					     "proc_pid_status",
-					     "droid_lkm_status_wrap");
+					     "droid_lkm_status_wrap",
+					     (void **)&droid_lkm_status_orig);
 	}
 	if (ret) {
 		droid_lkm_warn("NSpid emulation skipped, proc_pid_status hook failed (%d)\n",
@@ -293,8 +296,6 @@ int droid_lkm_status_init(void)
 		return ret;
 	}
 
-	droid_lkm_status_orig =
-		(typeof(droid_lkm_status_orig))droid_lkm_status_hook.orig;
 	droid_lkm_status_hooked = true;
 
 	if (droid_lkm_status_can_insert)

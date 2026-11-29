@@ -3,17 +3,18 @@
  * Copyright (C) 2026 Dere3046
  */
 
+#include <linux/gfp.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/printk.h>
+#include <linux/processor.h>
+#include <linux/sched.h>
 #include <linux/string.h>
 
 #include "ds_compat.h"
 #include "ds_hook.h"
-#include "hk_patch.h"
-#include "hk_redir.h"
-#include "vendorcompat.h"
+#include "hk_api.h"
 
 #define DS_HOOK_TAG "droid_lkm/hook"
 
@@ -88,71 +89,138 @@ static void ds_hook_track(struct ds_hook *h)
 	ds_hook_list[ds_hook_count++] = h;
 }
 
+static void ds_hook_publish_orig(struct ds_hook *h, void **orig,
+				 unsigned long val)
+{
+	WRITE_ONCE(h->orig, val);
+	if (orig)
+		WRITE_ONCE(*orig, (void *)val);
+}
+
+unsigned long ds_hook_orig_fallback(const struct ds_hook *h)
+{
+	unsigned long v;
+
+	if (!h)
+		return 0;
+	v = READ_ONCE(h->orig);
+	if (v)
+		return v;
+	if (READ_ONCE(h->route) == DS_HOOK_TEXT) {
+		v = READ_ONCE(h->hook.orig);
+		if (v)
+			return v;
+	}
+	return READ_ONCE(h->addr);
+}
+
+static void ds_hook_on_orig(unsigned long orig, void *arg)
+{
+	struct ds_hook *h = arg;
+
+	ds_hook_publish_orig(h, h ? h->orig_slot : NULL, orig);
+}
+
 static int ds_hook_route_install(struct ds_hook *h, const char *sym,
 				 const char *wrap, enum ds_hook_route route,
-				 enum hk_redir_guard guard)
+				 enum ds_hook_guard guard, void **orig)
 {
-	enum hk_redir_how how = route == DS_HOOK_TEXT ? HK_REDIR_TEXT :
-							 HK_REDIR_KPROBE;
+	struct hk_hook_cfg cfg = HK_HOOK_CFG_INIT;
+	unsigned long addr = hk_resolve(sym);
 	int ret;
 
+	if (!addr)
+		return -ENODATA;
+
+	memset(&h->hook, 0, sizeof(h->hook));
+	cfg.name = sym;
+	cfg.repl_name = wrap;
+	cfg.on_orig = ds_hook_on_orig;
+	cfg.orig_arg = h;
 	if (route == DS_HOOK_TEXT) {
-		h->own.ret_mode = HK_INLINE_RET_X17;
+		cfg.mode = HK_HOOK_INLINE;
+		cfg.ret_mode = HK_INLINE_RET_X17;
+		ds_hook_publish_orig(h, orig, 0);
 	} else {
-		h->own.adjust = hk_kprobe_adjust_pad;
-		h->own.guard = guard;
+		cfg.mode = HK_HOOK_KPROBE;
+		cfg.adjust = hk_kprobe_adjust_pad;
+		cfg.flags = guard == DS_HOOK_GUARD_CALLER ?
+			    HK_HOOK_F_CALLER_GUARD : HK_HOOK_F_TASK_GUARD;
+		// publish target before register_kprobe arms the breakpoint
+		ds_hook_publish_orig(h, orig, addr);
 	}
-	ret = hk_redir_install(&h->own, sym, wrap, how);
-	if (ret)
+	WRITE_ONCE(h->route, route);
+	WRITE_ONCE(h->addr, addr);
+	WRITE_ONCE(h->orig_slot, orig);
+	WRITE_ONCE(h->live, true);
+	smp_wmb();
+
+	ret = hk_hook_install(&h->hook, &cfg);
+	if (ret) {
+		WRITE_ONCE(h->live, false);
+		WRITE_ONCE(h->route, DS_HOOK_NONE);
+		WRITE_ONCE(h->addr, 0);
+		ds_hook_publish_orig(h, orig, 0);
 		return ret;
-	h->redir = &h->own;
-	h->route = route;
-	h->addr = h->own.addr;
-	h->orig = h->own.orig;
-	h->live = true;
+	}
+
+	WRITE_ONCE(h->addr, h->hook.addr);
+	ds_hook_publish_orig(h, orig, h->hook.orig);
+	smp_wmb();
 	return 0;
+}
+
+static enum ds_hook_route ds_hook_pick(unsigned long addr)
+{
+	struct hk_inspect_info info = HK_INSPECT_INIT;
+
+	if (hk_inspect(NULL, addr, HK_INSPECT_F_ROUTE | HK_INSPECT_F_KPROBE,
+		       &info))
+		return DS_HOOK_NONE;
+	if (info.route_ok && !info.route.block_map &&
+	    (info.route.kind == HK_VA_IMAGE_TEXT ||
+	     info.route.kind == HK_VA_VMALLOC))
+		return DS_HOOK_TEXT;
+	if (info.kp_state == HK_KPROBE_OK)
+		return DS_HOOK_KPROBE;
+	return DS_HOOK_NONE;
 }
 
 static int ds_hook_auto(struct ds_hook *h, const char *sym, const char *wrap,
-			enum hk_redir_guard guard)
+			enum ds_hook_guard guard, void **orig)
 {
-	struct vc_opts opts = {
-		.adjust = hk_kprobe_adjust_pad,
-		.guard = guard,
-		.ret_mode = HK_INLINE_RET_X17,
-	};
-	struct vc_result res;
+	unsigned long addr = hk_resolve(sym);
+	enum ds_hook_route route;
 	int ret;
 
-	ret = vc_install_ex(sym, wrap, &opts, &res);
-	if (ret) {
-		ds_hook_warn("hook %s: no route took it (%d)\n", sym, ret);
-		return ret;
-	}
-
-	h->redir = vc_handle(sym);
-	if (!h->redir) {
-		ds_hook_warn("hook %s: the route took it and handed back no handle\n",
-			     sym);
+	if (!addr) {
+		ds_hook_warn("hook %s: unresolved symbol\n", sym);
 		return -ENODATA;
 	}
+	route = ds_hook_pick(addr);
+	if (route == DS_HOOK_NONE) {
+		ds_hook_warn("hook %s: no route took it (%d)\n", sym,
+			     -EOPNOTSUPP);
+		return -EOPNOTSUPP;
+	}
 
-	h->route = res.route == VC_ROUTE_SLOT ? DS_HOOK_SLOT :
-		   res.route == VC_ROUTE_TEXT ? DS_HOOK_TEXT : DS_HOOK_KPROBE;
-	h->addr = h->redir->addr;
-	h->orig = h->redir->orig;
-	h->live = true;
-	return 0;
+	ret = ds_hook_route_install(h, sym, wrap, route, guard, orig);
+	if (ret && route == DS_HOOK_TEXT)
+		ret = ds_hook_route_install(h, sym, wrap, DS_HOOK_KPROBE,
+					    guard, orig);
+	if (ret)
+		ds_hook_warn("hook %s: no route took it (%d)\n", sym, ret);
+	return ret;
 }
 
 int ds_hook_install_guard(struct ds_hook *h, const char *sym, const char *wrap,
-			  enum hk_redir_guard guard)
+			  enum ds_hook_guard guard, void **orig)
 {
 	int ret;
 
 	if (!h || !sym || !wrap)
 		return -EINVAL;
-	if (guard != HK_REDIR_GUARD_TASK && guard != HK_REDIR_GUARD_CALLER)
+	if (guard != DS_HOOK_GUARD_TASK && guard != DS_HOOK_GUARD_CALLER)
 		return -EINVAL;
 	memset(h, 0, sizeof(*h));
 	h->name = sym;
@@ -160,13 +228,14 @@ int ds_hook_install_guard(struct ds_hook *h, const char *sym, const char *wrap,
 	switch (ds_hook_mode) {
 	case DS_HOOK_KPROBE_ONLY:
 		ret = ds_hook_route_install(h, sym, wrap, DS_HOOK_KPROBE,
-					    guard);
+					    guard, orig);
 		break;
 	case DS_HOOK_TEXT_ONLY:
-		ret = ds_hook_route_install(h, sym, wrap, DS_HOOK_TEXT, guard);
+		ret = ds_hook_route_install(h, sym, wrap, DS_HOOK_TEXT, guard,
+					    orig);
 		break;
 	default:
-		ret = ds_hook_auto(h, sym, wrap, guard);
+		ret = ds_hook_auto(h, sym, wrap, guard, orig);
 		break;
 	}
 
@@ -179,14 +248,16 @@ int ds_hook_install_guard(struct ds_hook *h, const char *sym, const char *wrap,
 	return 0;
 }
 
-int ds_hook_install(struct ds_hook *h, const char *sym, const char *wrap)
+int ds_hook_install(struct ds_hook *h, const char *sym, const char *wrap,
+		    void **orig)
 {
-	return ds_hook_install_guard(h, sym, wrap, HK_REDIR_GUARD_TASK);
+	return ds_hook_install_guard(h, sym, wrap, DS_HOOK_GUARD_TASK, orig);
 }
 
-int ds_hook_install_text(struct ds_hook *h, const char *sym, const char *wrap)
+int ds_hook_install_text(struct ds_hook *h, const char *sym, const char *wrap,
+			 void **orig)
 {
-	struct hk_inline_probe probe;
+	struct hk_inspect_info info = HK_INSPECT_INIT;
 	int ret;
 
 	if (!h || !sym || !wrap)
@@ -196,15 +267,16 @@ int ds_hook_install_text(struct ds_hook *h, const char *sym, const char *wrap)
 	memset(h, 0, sizeof(*h));
 	h->name = sym;
 
-	if (!hk_inline_probe(sym, &probe) &&
-	    probe.state != HK_INLINE_PLAIN) {
+	if (!hk_inspect(sym, 0, HK_INSPECT_F_INLINE, &info) &&
+	    info.addr && info.inline_state != HK_INLINE_PLAIN) {
 		ds_hook_warn("hook %s: entry state %d (%s), text route refused\n",
-			     sym, probe.state, probe.reason ? probe.reason : "?");
+			     sym, info.inline_state,
+			     info.inline_reason ? info.inline_reason : "?");
 		return -EOPNOTSUPP;
 	}
 
 	ret = ds_hook_route_install(h, sym, wrap, DS_HOOK_TEXT,
-				    HK_REDIR_GUARD_TASK);
+				    DS_HOOK_GUARD_TASK, orig);
 	if (ret) {
 		ds_hook_warn("hook %s: text route failed %d\n", sym, ret);
 		return ret;
@@ -217,7 +289,7 @@ int ds_hook_install_text(struct ds_hook *h, const char *sym, const char *wrap)
 }
 
 int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
-			   const char *wrap)
+			   const char *wrap, void **orig)
 {
 	int ret;
 
@@ -229,7 +301,7 @@ int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
 	h->name = sym;
 
 	ret = ds_hook_route_install(h, sym, wrap, DS_HOOK_KPROBE,
-				    HK_REDIR_GUARD_TASK);
+				    DS_HOOK_GUARD_TASK, orig);
 	if (ret) {
 		ds_hook_warn("hook %s: kprobe route failed %d\n", sym, ret);
 		return ret;
@@ -242,7 +314,7 @@ int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
 }
 
 int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
-			 const char *sym, const char *wrap)
+			 const char *sym, const char *wrap, void **orig)
 {
 	unsigned long val = (unsigned long)repl;
 	unsigned long old, field;
@@ -251,18 +323,20 @@ int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
 	if (!h || !slot || !repl || !sym || !wrap)
 		return -EINVAL;
 	/* the old value has to be read before the write replaces it */
-	old = *(unsigned long *)slot;
+	old = READ_ONCE(*(unsigned long *)slot);
 	memset(h, 0, sizeof(*h));
 	h->name = sym;
+	h->slot = slot;
+	h->addr = (unsigned long)slot;
+	h->route = DS_HOOK_SLOT;
+	h->orig_slot = orig;
+	ds_hook_publish_orig(h, orig, old);
+	smp_wmb();
 
 	field = (unsigned long)slot;
 	ret = ds_compat_write(slot, val);
 	if (!ret) {
-		h->slot = slot;
-		h->addr = (unsigned long)slot;
-		h->orig = old;
-		h->route = DS_HOOK_SLOT;
-		h->live = true;
+		WRITE_ONCE(h->live, true);
 		ds_hook_track(h);
 		ds_hook_info("hook %s on the slot route (field 0x%016lx)\n", sym,
 			     field);
@@ -277,13 +351,13 @@ int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
 		     sym, ret, field, hk_va_level(field), hk_va_writable(field),
 		     hk_va_to_pa(field));
 
-	return ds_hook_install(h, sym, wrap);
+	return ds_hook_install(h, sym, wrap, orig);
 }
 
 int ds_hook_install_critical(struct ds_hook *h, const char *sym,
-			     const char *wrap)
+			     const char *wrap, void **orig)
 {
-	int ret = ds_hook_install(h, sym, wrap);
+	int ret = ds_hook_install(h, sym, wrap, orig);
 
 	if (ret)
 		ds_hook_critical_missing = true;
@@ -292,9 +366,9 @@ int ds_hook_install_critical(struct ds_hook *h, const char *sym,
 
 int ds_hook_install_slot_critical(struct ds_hook *h, void **slot,
 				  const void *repl, const char *sym,
-				  const char *wrap)
+				  const char *wrap, void **orig)
 {
-	int ret = ds_hook_install_slot(h, slot, repl, sym, wrap);
+	int ret = ds_hook_install_slot(h, slot, repl, sym, wrap, orig);
 
 	if (ret)
 		ds_hook_critical_missing = true;
@@ -313,15 +387,25 @@ bool ds_hook_degrade_enabled(void)
 
 bool ds_hook_enter(struct ds_hook *h)
 {
-	if (!h || h->route != DS_HOOK_KPROBE || !h->redir)
+	void *old;
+
+	if (!h || READ_ONCE(h->route) != DS_HOOK_KPROBE || !READ_ONCE(h->live))
 		return false;
-	return hk_redir_guard_enter(h->redir);
+	if (h->hook.flags & (HK_HOOK_F_CALLER_GUARD | HK_HOOK_F_NO_GUARD))
+		return true;
+	if (!READ_ONCE(h->hook.live_gate))
+		return false;
+	if (xa_load(&h->hook.tasks, (unsigned long)current))
+		return false;
+	old = xa_store(&h->hook.tasks, (unsigned long)current, &h->hook,
+		       GFP_ATOMIC);
+	return !xa_is_err(old);
 }
 
 void ds_hook_leave(struct ds_hook *h)
 {
-	if (h && h->route == DS_HOOK_KPROBE)
-		hk_redir_leave(h->redir);
+	if (h && READ_ONCE(h->route) == DS_HOOK_KPROBE)
+		hk_hook_leave(&h->hook);
 }
 
 int ds_hook_remove(struct ds_hook *h)
@@ -334,7 +418,7 @@ int ds_hook_remove(struct ds_hook *h)
 	if (h->route == DS_HOOK_SLOT) {
 		ret = ds_compat_write(h->slot, h->orig);
 	} else {
-		ret = hk_redir_remove(h->redir);
+		ret = hk_hook_remove(&h->hook);
 	}
 	if (ret)
 		ds_hook_warn("hook %s did not come back (%d)\n", h->name, ret);
@@ -344,8 +428,12 @@ int ds_hook_remove(struct ds_hook *h)
 
 void ds_hook_exit(void)
 {
-	/* the library owns every auto route it installed, this takes them back */
-	vc_exit();
+	unsigned int i = ds_hook_count;
+
+	while (i--) {
+		if (ds_hook_list[i] && ds_hook_list[i]->live)
+			ds_hook_remove(ds_hook_list[i]);
+	}
 }
 
 int ds_hook_enum(int (*fn)(void *ctx, const struct ds_hook *h), void *ctx)

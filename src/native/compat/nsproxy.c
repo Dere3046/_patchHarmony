@@ -21,7 +21,7 @@ static LLIST_HEAD(droid_native_nsproxy_deferred);
 static struct work_struct droid_native_nsproxy_work;
 static bool droid_native_nsproxy_ready;
 
-static void droid_native_nsproxy_work_fn(struct work_struct *work)
+static __nocfi void droid_native_nsproxy_work_fn(struct work_struct *work)
 {
 	struct droid_native_nsproxy_deferred *entry, *tmp;
 	struct llist_node *node = llist_del_all(&droid_native_nsproxy_deferred);

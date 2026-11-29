@@ -133,9 +133,9 @@ DROID_LKM_ENTRY void droid_lkm_ns_kind_unregister(const struct droid_lkm_ns_kind
 }
 EXPORT_SYMBOL_GPL(droid_lkm_ns_kind_unregister);
 
-static struct dentry *droid_lkm_ns_kind_lookup(struct dentry *dentry,
-					  struct task_struct *task,
-					  struct dentry *fallback)
+static __nocfi struct dentry *droid_lkm_ns_kind_lookup(struct dentry *dentry,
+						  struct task_struct *task,
+						  struct dentry *fallback)
 {
 	const struct proc_ns_operations *ops = NULL;
 	int i;
@@ -167,7 +167,8 @@ static __nocfi noinline struct dentry *droid_lkm_ns_lookup(struct inode *dir, st
 	struct task_struct *task;
 	struct dentry *res;
 
-	res = droid_lkm_orig_ns_lookup(dir, dentry, flags);
+	res = ds_hook_call_orig(&droid_lkm_nsdir_hook, droid_lkm_orig_ns_lookup)(
+		dir, dentry, flags);
 	ds_hook_leave(&droid_lkm_nsdir_hook);
 	if (!IS_ERR(res) || PTR_ERR(res) != -ENOENT)
 		return res;
@@ -291,7 +292,8 @@ int droid_lkm_proc_init(void)
 	ret = ds_hook_install_slot(&droid_lkm_nsdir_hook,
 				   (void **)&droid_lkm_ns_dir_iops->lookup,
 				   droid_lkm_ns_lookup, "proc_ns_dir_lookup",
-				   "droid_lkm_ns_lookup");
+				   "droid_lkm_ns_lookup",
+				   (void **)&droid_lkm_orig_ns_lookup);
 	if (ret) {
 		droid_lkm_warn("proc ns hook: no route took it (%d), /proc/<pid>/ns/{pid,ipc} stay absent\n",
 			       ret);
@@ -299,7 +301,6 @@ int droid_lkm_proc_init(void)
 		droid_lkm_pidns_sysctl_init();
 		return 0;
 	}
-	droid_lkm_orig_ns_lookup = (void *)droid_lkm_nsdir_hook.orig;
 
 	droid_lkm_info("proc ns lookup hooked on the %s route (orig=0x%016lx)\n",
 		ds_hook_route_name(droid_lkm_nsdir_hook.route),

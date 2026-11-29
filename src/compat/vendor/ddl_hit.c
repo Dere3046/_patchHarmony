@@ -13,22 +13,21 @@
 #include "core.h"
 #include "ddl_hit.h"
 #include "vendor_syms.h"
-#include "hk_redir.h"
+#include "hk_api.h"
 
 struct dlc_ddl_entry {
 	char comm[TASK_COMM_LEN];
 	u64 hit;
 };
 
-static struct hk_redir dlc_ddl_hook;
+static struct hk_hook dlc_ddl_hook;
 
 static void __nocfi noinline dlc_ddl_update_wrap(struct task_struct *p)
 {
 	struct dlc_ddl_entry *entry;
 	void *base = dlc_vendor_syms.ddl_sdata;
 
-	if (dlc_ddl_hook.how == HK_REDIR_KPROBE)
-		hk_redir_leave(&dlc_ddl_hook);
+	hk_hook_leave(&dlc_ddl_hook);
 
 	if (!p || !base || p->pid <= 0 || p->pid >= PID_MAX_DEFAULT)
 		return;
@@ -44,21 +43,26 @@ static void __nocfi noinline dlc_ddl_update_wrap(struct task_struct *p)
 
 int dlc_ddl_hit_init(void)
 {
-	struct hk_inline_probe probe;
+	struct hk_inspect_info info = HK_INSPECT_INIT;
+	struct hk_hook_cfg cfg = HK_HOOK_CFG_INIT;
 	int ret;
 
 	if (!dlc_vendor_syms.ddl_sdata || !dlc_vendor_syms.ddl_update)
 		return 0;
 
-	if (!hk_inline_probe("update_ddl_hit_history", &probe) &&
-	    probe.state != HK_INLINE_PLAIN)
+	if (!hk_inspect("update_ddl_hit_history", 0, HK_INSPECT_F_INLINE,
+			&info) &&
+	    info.addr && info.inline_state != HK_INLINE_PLAIN)
 		pr_warn("[W] [droid_lkm_vendor] ddl: entry state %d (%s), text route skipped\n",
-			probe.state, probe.reason ? probe.reason : "?");
+			info.inline_state,
+			info.inline_reason ? info.inline_reason : "?");
 	else {
 		memset(&dlc_ddl_hook, 0, sizeof(dlc_ddl_hook));
-		dlc_ddl_hook.ret_mode = HK_INLINE_RET_X17;
-		ret = hk_redir_install(&dlc_ddl_hook, "update_ddl_hit_history",
-				       "dlc_ddl_update_wrap", HK_REDIR_TEXT);
+		cfg.mode = HK_HOOK_INLINE;
+		cfg.name = "update_ddl_hit_history";
+		cfg.repl_name = "dlc_ddl_update_wrap";
+		cfg.ret_mode = HK_INLINE_RET_X17;
+		ret = hk_hook_install(&dlc_ddl_hook, &cfg);
 		if (!ret) {
 			pr_info("[I] [droid_lkm_vendor] ddl: update_ddl_hit_history on the text route\n");
 			return 0;
@@ -68,11 +72,13 @@ int dlc_ddl_hit_init(void)
 	}
 
 	memset(&dlc_ddl_hook, 0, sizeof(dlc_ddl_hook));
-	dlc_ddl_hook.adjust = hk_kprobe_adjust_pad;
-	ret = hk_redir_install_at(&dlc_ddl_hook,
-				  (unsigned long)dlc_vendor_syms.ddl_update,
-				  (unsigned long)dlc_ddl_update_wrap,
-				  HK_REDIR_KPROBE);
+	cfg = (struct hk_hook_cfg)HK_HOOK_CFG_INIT;
+	cfg.mode = HK_HOOK_KPROBE;
+	cfg.flags = HK_HOOK_F_TASK_GUARD;
+	cfg.addr = (unsigned long)dlc_vendor_syms.ddl_update;
+	cfg.repl = dlc_ddl_update_wrap;
+	cfg.adjust = hk_kprobe_adjust_pad;
+	ret = hk_hook_install(&dlc_ddl_hook, &cfg);
 	if (ret) {
 		pr_warn("[W] [droid_lkm_vendor] ddl: no route took update_ddl_hit_history (%d)\n",
 			ret);
@@ -84,9 +90,8 @@ int dlc_ddl_hit_init(void)
 
 void dlc_ddl_hit_exit(void)
 {
-	if (!dlc_ddl_hook.live)
+	if (dlc_ddl_hook.state == HK_HOOK_IDLE)
 		return;
 
-	hk_redir_remove(&dlc_ddl_hook);
-	dlc_ddl_hook.live = false;
+	hk_hook_remove(&dlc_ddl_hook);
 }
