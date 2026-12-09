@@ -173,9 +173,47 @@ static void ds_compat_layout_unverified(struct ds_compat_layout *l)
 	}
 }
 
+struct ds_compat_btf_cache {
+	const char *name;
+	u32 id;
+	bool found;
+};
+
+static int ds_compat_btf_struct_id(struct ds_compat_btf_cache *cache,
+				   unsigned int *ncache, unsigned int cap,
+				   const char *name, u32 *id_out)
+{
+	unsigned int i;
+	u32 id = 0;
+	int ret;
+
+	for (i = 0; i < *ncache; i++) {
+		if (!strcmp(cache[i].name, name)) {
+			if (!cache[i].found)
+				return -ENOENT;
+			*id_out = cache[i].id;
+			return 0;
+		}
+	}
+
+	ret = ti_type_by_name(ti_base(), name, BIT(BTF_KIND_STRUCT), &id);
+	if (*ncache < cap) {
+		cache[*ncache].name = name;
+		cache[*ncache].id = id;
+		cache[*ncache].found = !ret;
+		(*ncache)++;
+	}
+	if (ret)
+		return ret;
+	*id_out = id;
+	return 0;
+}
+
 bool ds_compat_layout_init(struct ds_compat_layout *l)
 {
 	struct ti_resolver res = { .name_to_addr = ds_compat_sym };
+	struct ds_compat_btf_cache cache[16];
+	unsigned int ncache = 0;
 	unsigned int ok = 0, missing = 0, differ = 0;
 	unsigned int i;
 
@@ -195,8 +233,8 @@ bool ds_compat_layout_init(struct ds_compat_layout *l)
 		struct ds_compat_field *f = &l->fields[i];
 		u32 type_id, member_type, bit_off, bit_sz;
 
-		if (ti_type_by_name(ti_base(), f->type, BIT(BTF_KIND_STRUCT),
-				    &type_id)) {
+		if (ds_compat_btf_struct_id(cache, &ncache, ARRAY_SIZE(cache),
+					    f->type, &type_id)) {
 			f->state = DS_COMPAT_NO_TYPE;
 			missing++;
 			continue;
@@ -229,8 +267,8 @@ bool ds_compat_layout_init(struct ds_compat_layout *l)
 		struct ds_compat_type *t = &l->types[i];
 		u32 type_id;
 
-		if (ti_type_by_name(ti_base(), t->name, BIT(BTF_KIND_STRUCT),
-				    &type_id)) {
+		if (ds_compat_btf_struct_id(cache, &ncache, ARRAY_SIZE(cache),
+					    t->name, &type_id)) {
 			t->state = DS_COMPAT_NO_TYPE;
 			missing++;
 			continue;

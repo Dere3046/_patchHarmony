@@ -13,7 +13,10 @@
 #include <linux/pid_namespace.h>
 #include <linux/rcupdate.h>
 #include <linux/reboot.h>
+#include <linux/srcu.h>
 #include <linux/string.h>
+#include <linux/tracepoint.h>
+#include <trace/events/sched.h>
 #include <asm/ptrace.h>
 #include <asm/unistd.h>
 #include <linux/uaccess.h>
@@ -39,6 +42,10 @@
 struct droid_lkm_clone_ctx;
 __nocfi noinline int droid_lkm_clone_ctx_enter(unsigned long flags, struct droid_lkm_clone_ctx *ctx);
 __nocfi noinline void droid_lkm_clone_ctx_leave(struct droid_lkm_clone_ctx *ctx, bool failed);
+DROID_LKM_ENTRY __nocfi noinline void droid_lkm_switch_wrap(struct task_struct *p, struct nsproxy *new);
+DROID_LKM_ENTRY __nocfi noinline void droid_lkm_exit_ns_wrap(struct task_struct *p);
+DROID_LKM_ENTRY __nocfi noinline void droid_lkm_do_exit_wrap(long code);
+DROID_LKM_ENTRY __nocfi noinline void droid_lkm_free_nsproxy_wrap(struct nsproxy *ns);
 DROID_LKM_ENTRY __nocfi noinline struct nsproxy *droid_lkm_cnn_wrap(unsigned long flags, struct task_struct *tsk, struct user_namespace *user_ns, struct fs_struct *fs);
 DROID_LKM_ENTRY __nocfi noinline int droid_lkm_cn_wrap(unsigned long flags, struct task_struct *tsk);
 
@@ -546,6 +553,111 @@ static void (*droid_lkm_exit_ns_orig)(struct task_struct *p);
 static void (*droid_lkm_free_nsproxy_orig)(struct nsproxy *ns);
 static void (*droid_lkm_do_exit_orig)(long code);
 
+/*
+ * Preferred exit cleanup path: native sched_process_exit tracepoint (runs
+ * after exit_mm() and before exit_task_namespaces(), zero text patch/kprobe).
+ * Resolved dynamically to avoid hard ksymtab dependencies on trimmed GKI.
+ */
+static struct tracepoint *droid_lkm_exit_tp;
+static typeof(&tracepoint_probe_register) droid_lkm_tp_reg_fn;
+static typeof(&tracepoint_probe_unregister) droid_lkm_tp_unreg_fn;
+static typeof(&synchronize_srcu) droid_lkm_sync_srcu_fn;
+static struct srcu_struct *droid_lkm_tp_srcu;
+static bool droid_lkm_exit_tp_live;
+
+static __nocfi noinline int droid_lkm_tp_register(struct tracepoint *tp,
+						  void *probe, void *data)
+{
+	if (!droid_lkm_tp_reg_fn)
+		return -ENOENT;
+	return droid_lkm_tp_reg_fn(tp, probe, data);
+}
+
+static __nocfi noinline int droid_lkm_tp_unregister(struct tracepoint *tp,
+						    void *probe, void *data)
+{
+	if (!droid_lkm_tp_unreg_fn)
+		return -ENOENT;
+	return droid_lkm_tp_unreg_fn(tp, probe, data);
+}
+
+static __nocfi noinline void droid_lkm_tp_sync(void)
+{
+	if (droid_lkm_sync_srcu_fn && droid_lkm_tp_srcu)
+		droid_lkm_sync_srcu_fn(droid_lkm_tp_srcu);
+	synchronize_rcu();
+}
+
+/*
+ * Linux 6.16 extended TRACE_EVENT(sched_process_exit) from (struct task_struct *p)
+ * to (struct task_struct *p, bool group_dead). Match the exact prototype so
+ * CONFIG_CFI_CLANG=y KCFI hash checks pass on both <=6.15 and 6.16+/6.18.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 16, 0)
+static DROID_LKM_ENTRY __nocfi noinline void
+droid_lkm_sched_process_exit_tp(void *data, struct task_struct *p,
+				bool group_dead)
+{
+	(void)data;
+	(void)group_dead;
+	droid_lkm_pidns_exit_cleanup(p);
+}
+#else
+static DROID_LKM_ENTRY __nocfi noinline void
+droid_lkm_sched_process_exit_tp(void *data, struct task_struct *p)
+{
+	(void)data;
+	droid_lkm_pidns_exit_cleanup(p);
+}
+#endif
+
+static int droid_lkm_exit_tp_install(void)
+{
+	int ret;
+
+	/*
+	 * Compile-time KCFI prototype gate: unevaluated sizeof() forces strict
+	 * function-pointer type matching against <trace/events/sched.h> without
+	 * emitting a link-time reference to __tracepoint_sched_process_exit.
+	 */
+	(void)sizeof(register_trace_sched_process_exit(
+		droid_lkm_sched_process_exit_tp, NULL));
+
+	droid_lkm_exit_tp = (struct tracepoint *)droid_lkm_sym(
+		"__tracepoint_sched_process_exit");
+	droid_lkm_tp_reg_fn = (typeof(&tracepoint_probe_register))droid_lkm_sym(
+		"tracepoint_probe_register");
+	droid_lkm_tp_unreg_fn =
+		(typeof(&tracepoint_probe_unregister))droid_lkm_sym(
+			"tracepoint_probe_unregister");
+	droid_lkm_sync_srcu_fn = (typeof(&synchronize_srcu))droid_lkm_sym(
+		"synchronize_srcu");
+	droid_lkm_tp_srcu =
+		(struct srcu_struct *)droid_lkm_sym("tracepoint_srcu");
+
+	if (!droid_lkm_exit_tp || !droid_lkm_tp_reg_fn || !droid_lkm_tp_unreg_fn)
+		return -ENOENT;
+
+	ret = droid_lkm_tp_register(droid_lkm_exit_tp,
+				    droid_lkm_sched_process_exit_tp, NULL);
+	if (ret)
+		return ret;
+
+	droid_lkm_exit_tp_live = true;
+	droid_lkm_info("exit cleanup on sched_process_exit tracepoint\n");
+	return 0;
+}
+
+static void droid_lkm_exit_tp_remove(void)
+{
+	if (!droid_lkm_exit_tp_live)
+		return;
+	(void)droid_lkm_tp_unregister(droid_lkm_exit_tp,
+				      droid_lkm_sched_process_exit_tp, NULL);
+	droid_lkm_tp_sync();
+	droid_lkm_exit_tp_live = false;
+}
+
 static void droid_lkm_nsproxy_hold(struct nsproxy *nsp)
 {
 	if (!nsp || !droid_lkm_nsproxy_ipc_ns(nsp) ||
@@ -685,39 +797,51 @@ static int droid_lkm_nsproxy_release_hooks_install(void)
 {
 	int ret;
 
-	ret = ds_hook_install(&droid_lkm_switch_hook, "switch_task_namespaces",
-			      "droid_lkm_switch_wrap",
-			      (void **)&droid_lkm_switch_orig);
+	ret = ds_hook_install_guard(&droid_lkm_switch_hook,
+				    "switch_task_namespaces",
+				    "droid_lkm_switch_wrap",
+				    DS_HOOK_GUARD_CALLER,
+				    (void **)&droid_lkm_switch_orig);
 	if (ret)
 		return ret;
 
-	ret = ds_hook_install(&droid_lkm_exit_ns_hook, "exit_task_namespaces",
-			      "droid_lkm_exit_ns_wrap",
-			      (void **)&droid_lkm_exit_ns_orig);
+	ret = ds_hook_install_guard(&droid_lkm_exit_ns_hook,
+				    "exit_task_namespaces",
+				    "droid_lkm_exit_ns_wrap",
+				    DS_HOOK_GUARD_CALLER,
+				    (void **)&droid_lkm_exit_ns_orig);
 	if (ret) {
 		ds_hook_remove(&droid_lkm_switch_hook);
-		droid_lkm_switch_orig = NULL;
+		WRITE_ONCE(droid_lkm_switch_orig, NULL);
 		return ret;
 	}
 
 	/*
-	 * not critical: a kernel that calls exit_task_namespaces() still gets the
-	 * cleanup from the hook above, this one only covers the inlined case
+	 * Prefer sched_process_exit tracepoint over hooking do_exit; fall back
+	 * to do_exit hook only if the tracepoint cannot be registered.
 	 */
-	ret = ds_hook_install_guard(&droid_lkm_do_exit_hook, "do_exit",
-				    "droid_lkm_do_exit_wrap",
-				    DS_HOOK_GUARD_CALLER,
-				    (void **)&droid_lkm_do_exit_orig);
+	ret = droid_lkm_exit_tp_install();
 	if (ret) {
-		droid_lkm_warn("do_exit hook failed: %d, cleanup stays on "
-			       "exit_task_namespaces only\n", ret);
+		droid_lkm_info("sched_process_exit tracepoint unavailable (%d), trying do_exit fallback\n",
+			       ret);
+		ret = ds_hook_install_guard(&droid_lkm_do_exit_hook, "do_exit",
+					    "droid_lkm_do_exit_wrap",
+					    DS_HOOK_GUARD_CALLER,
+					    (void **)&droid_lkm_do_exit_orig);
+		if (ret) {
+			droid_lkm_warn("do_exit hook failed: %d, cleanup stays on "
+				       "exit_task_namespaces only\n", ret);
+		}
 	}
 
 	if (droid_lkm_pidns_nsproxy_enabled()) {
-		ret = ds_hook_install(&droid_lkm_free_nsproxy_hook, "free_nsproxy",
-				      "droid_lkm_free_nsproxy_wrap",
-				      (void **)&droid_lkm_free_nsproxy_orig);
+		ret = ds_hook_install_guard(&droid_lkm_free_nsproxy_hook,
+					    "free_nsproxy",
+					    "droid_lkm_free_nsproxy_wrap",
+					    DS_HOOK_GUARD_CALLER,
+					    (void **)&droid_lkm_free_nsproxy_orig);
 		if (ret) {
+			droid_lkm_exit_tp_remove();
 			if (droid_lkm_do_exit_hook.live) {
 				ds_hook_remove(&droid_lkm_do_exit_hook);
 				WRITE_ONCE(droid_lkm_do_exit_orig, NULL);
@@ -866,26 +990,32 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_cn_wrap(unsigned long flags, stru
 	unsigned long mask = kernel_ipc ? CLONE_NEWPID :
 					  (CLONE_NEWPID | CLONE_NEWIPC);
 	unsigned long inner = flags & ~mask;
+	struct nsproxy *old_nsp = droid_lkm_task_nsproxy(tsk);
 	struct pid_namespace *new_pid = NULL;
 	struct ipc_namespace *new_ipc = NULL;
 	struct nsproxy *priv;
 	int ret;
 
 	if (!want_pid && !want_ipc) {
-		int ret = droid_lkm_cn_call(flags, tsk);
-
-		if (!ret)
+		ret = droid_lkm_cn_call(flags, tsk);
+		if (!ret && !droid_lkm_cnn_hooked &&
+		    droid_lkm_task_nsproxy(tsk) != old_nsp)
 			droid_lkm_nsproxy_hold(droid_lkm_task_nsproxy(tsk));
 		return ret;
 	}
 
-	if (!droid_lkm_ks.switch_task_namespaces)
-		return droid_lkm_cn_call(flags, tsk);
+	if (!droid_lkm_ks.switch_task_namespaces) {
+		ret = droid_lkm_cn_call(flags, tsk);
+		if (!ret && !droid_lkm_cnn_hooked &&
+		    droid_lkm_task_nsproxy(tsk) != old_nsp)
+			droid_lkm_nsproxy_hold(droid_lkm_task_nsproxy(tsk));
+		return ret;
+	}
 
 	if (!droid_lkm_gate_allow()) {
-		int ret = droid_lkm_cn_call(flags, tsk);
-
-		if (!ret)
+		ret = droid_lkm_cn_call(flags, tsk);
+		if (!ret && !droid_lkm_cnn_hooked &&
+		    droid_lkm_task_nsproxy(tsk) != old_nsp)
 			droid_lkm_nsproxy_hold(droid_lkm_task_nsproxy(tsk));
 		return ret;
 	}
@@ -946,10 +1076,15 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_cn_wrap(unsigned long flags, stru
 	if (want_pid)
 		droid_lkm_nsproxy_set_pid_ns_for_children(
 			droid_lkm_task_nsproxy(tsk), new_pid);
-	if (want_ipc)
-		droid_lkm_nsproxy_set_ipc_ns(droid_lkm_task_nsproxy(tsk), new_ipc);
-	else
+	if (want_ipc) {
+		struct nsproxy *cur_nsp = droid_lkm_task_nsproxy(tsk);
+
+		if ((inner & DROID_LKM_NS_FLAGS) && droid_lkm_cnn_hooked)
+			droid_lkm_nsproxy_drop(droid_lkm_nsproxy_ipc_ns(cur_nsp));
+		droid_lkm_nsproxy_set_ipc_ns(cur_nsp, new_ipc);
+	} else if (!(inner & DROID_LKM_NS_FLAGS) || !droid_lkm_cnn_hooked) {
 		droid_lkm_nsproxy_hold(droid_lkm_task_nsproxy(tsk));
+	}
 
 	droid_lkm_dbg("clone ns: flags=0x%lx pid=%d ipc=%d -> %p\n", flags,
 	       (int)want_pid, (int)want_ipc, droid_lkm_task_nsproxy(tsk));
@@ -1143,10 +1278,11 @@ static int droid_lkm_nsproxy_hook_install(void)
 		droid_lkm_check_unshare_flags_fn = NULL;
 	}
 
-	ret = ds_hook_install_critical(&droid_lkm_cnn_hook,
-					"create_new_namespaces",
-					"droid_lkm_cnn_wrap",
-					(void **)&droid_lkm_cnn_orig);
+	ret = ds_hook_install_critical_guard(&droid_lkm_cnn_hook,
+					     "create_new_namespaces",
+					     "droid_lkm_cnn_wrap",
+					     DS_HOOK_GUARD_CALLER,
+					     (void **)&droid_lkm_cnn_orig);
 	if (ret) {
 		droid_lkm_warn("nsproxy hook unavailable (%d): clone/clone3 CLONE_NEWPID|NEWIPC stay EINVAL, unshare uses the legacy path\n",
 			ret);
@@ -1429,10 +1565,11 @@ static int droid_lkm_clone_slot_install(void)
 
 static int droid_lkm_copy_namespaces_hook_install(void)
 {
-	int ret = ds_hook_install_critical(&droid_lkm_cn_hook,
-					   "copy_namespaces",
-					   "droid_lkm_cn_wrap",
-					   (void **)&droid_lkm_cn_orig);
+	int ret = ds_hook_install_critical_guard(&droid_lkm_cn_hook,
+						 "copy_namespaces",
+						 "droid_lkm_cn_wrap",
+						 DS_HOOK_GUARD_CALLER,
+						 (void **)&droid_lkm_cn_orig);
 
 	if (ret) {
 		droid_lkm_warn("copy_namespaces hook unavailable (%d)\n", ret);
@@ -1549,6 +1686,7 @@ void droid_lkm_slot_exit(void)
 #endif
 		WRITE_ONCE(droid_lkm_free_nsproxy_orig, NULL);
 	}
+	droid_lkm_exit_tp_remove();
 	if (droid_lkm_do_exit_hook.live) {
 		ds_hook_remove(&droid_lkm_do_exit_hook);
 		WRITE_ONCE(droid_lkm_do_exit_orig, NULL);

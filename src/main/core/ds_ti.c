@@ -195,6 +195,7 @@ static void droid_lkm_layout_manual(struct ds_compat_layout *l)
 #endif
 
 static bool droid_lkm_layout_trusted_flag;
+u32 droid_lkm_field_offs[DROID_LKM_FIELD_COUNT] __read_mostly;
 
 static bool droid_lkm_layout_verified(u8 state)
 {
@@ -317,11 +318,12 @@ bool droid_lkm_layout_ipcns_ok(u8 need)
 
 void droid_lkm_layout_init(void)
 {
+	unsigned int i;
+
 	droid_lkm_layout_trusted_flag = false;
+	memset(droid_lkm_field_offs, 0, sizeof(droid_lkm_field_offs));
 #ifdef DROID_LKM_LAYOUT_TEST_BUILD_SHIFT
 	{
-		unsigned int i;
-
 		for (i = 0; i < droid_lkm_layout.nfields; i++) {
 			struct ds_compat_field *f = &droid_lkm_layout.fields[i];
 
@@ -344,6 +346,8 @@ void droid_lkm_layout_init(void)
 #ifdef DROID_LKM_LAYOUT_MANUAL
 	droid_lkm_layout_manual(&droid_lkm_layout);
 #endif
+	for (i = 0; i < DROID_LKM_FIELD_COUNT; i++)
+		droid_lkm_field_offs[i] = droid_lkm_fields[i].live;
 	droid_lkm_layout_trusted_flag = droid_lkm_layout_required_ok();
 	if (!droid_lkm_layout_trusted_flag)
 		droid_lkm_warn("layout: kernel owned fields are not verified, namespace features stay off\n");
@@ -386,13 +390,6 @@ u32 droid_lkm_layout_build_off(enum droid_lkm_field_id id)
 		return 0;
 
 	return droid_lkm_fields[id].build;
-}
-
-u32 droid_lkm_layout_off(enum droid_lkm_field_id id)
-{
-	if (id >= DROID_LKM_FIELD_COUNT)
-		return 0;
-	return droid_lkm_fields[id].live;
 }
 
 static bool droid_lkm_layout_state_ok(u8 state)

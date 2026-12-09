@@ -6,6 +6,7 @@
 #ifndef DROID_LKM_DS_TI_H
 #define DROID_LKM_DS_TI_H
 
+#include <linux/cache.h>
 #include <linux/types.h>
 #include <linux/version.h>
 
@@ -110,9 +111,16 @@ u32 droid_lkm_layout_type_size(enum droid_lkm_type_id id);
 bool droid_lkm_layout_ipcns_ok(u8 need);
 bool droid_lkm_layout_type_ok(enum droid_lkm_type_id id);
 
+extern u32 droid_lkm_field_offs[DROID_LKM_FIELD_COUNT] __read_mostly;
+
 // running kernel offset or 0 when refused
 // callers check droid_lkm_layout_ok() first
-u32 droid_lkm_layout_off(enum droid_lkm_field_id id);
+static inline u32 droid_lkm_layout_off(enum droid_lkm_field_id id)
+{
+	if (id >= DROID_LKM_FIELD_COUNT)
+		return 0;
+	return droid_lkm_field_offs[id];
+}
 u32 droid_lkm_layout_build_off(enum droid_lkm_field_id id);
 bool droid_lkm_layout_ok(enum droid_lkm_field_id id);
 
