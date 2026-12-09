@@ -19,7 +19,7 @@
 #include "anchor.h"
 
 /* task_struct is the widest window the scans touch */
-#define DS_ANCHOR_TASK_WIN	4096
+#define DS_ANCHOR_TASK_WIN	8192
 #define DS_ANCHOR_NS_WIN	128
 #define DS_ANCHOR_PID_WIN	128
 #define DS_ANCHOR_PIDNS_WIN	256

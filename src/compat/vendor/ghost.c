@@ -389,6 +389,7 @@ void dlc_ghost_exit(void)
 
 int dlc_ghost_init(void)
 {
+	struct hk_inspect_info info = HK_INSPECT_INIT;
 	int ret;
 
 	if (!dlc_ghost_enable)
@@ -411,30 +412,25 @@ int dlc_ghost_init(void)
 	}
 
 	/*
-	 * the engine patches the end of a branch chain when the entry is a thunk,
-	 * and on a +lto kernel find_task_by_vpid is one. the trampoline of that
-	 * build loops back into the patched entry, so a call recurses until the
-	 * kernel stack is gone. judge the entry first and refuse a shape the
-	 * engine cannot drive, the feature degrades instead of panicking
+	 * a branch thunk on an LTO build can make the trampoline loop back into
+	 * the patched entry. keep the entry intact and use the caller guard on
+	 * the kprobe route for that shape
 	 */
-	{
-		struct hk_inspect_info info = HK_INSPECT_INIT;
-
-		if (!hk_inspect("find_task_by_vpid", 0, HK_INSPECT_F_INLINE,
-				&info) &&
-		    info.addr && info.inline_state != HK_INLINE_PLAIN) {
-			pr_err("[E] [droid_lkm_vendor] ghost: find_task_by_vpid entry state %d (%s) target 0x%lx, inline hook refused\n",
-			       info.inline_state,
-			       info.inline_reason ? info.inline_reason : "?",
-			       info.target);
-			ret = -EOPNOTSUPP;
-			goto err_free_task;
-		}
+	if (!hk_inspect("find_task_by_vpid", 0, HK_INSPECT_F_INLINE, &info) &&
+	    info.addr && info.inline_state != HK_INLINE_PLAIN) {
+		pr_warn("[W] [droid_lkm_vendor] ghost: find_task_by_vpid entry state %d (%s) target 0x%lx, trying the kprobe route\n",
+			info.inline_state,
+			info.inline_reason ? info.inline_reason : "?",
+			info.target);
+		ret = ds_hook_install_kprobe_guard(&dlc_ftbv_hook,
+						   "find_task_by_vpid", "dlc_ftbv_wrap",
+						   DS_HOOK_GUARD_CALLER,
+						   (void **)&dlc_ftbv_orig);
+	} else {
+		ret = ds_hook_install_guard(&dlc_ftbv_hook, "find_task_by_vpid",
+					    "dlc_ftbv_wrap", DS_HOOK_GUARD_CALLER,
+					    (void **)&dlc_ftbv_orig);
 	}
-
-	ret = ds_hook_install_guard(&dlc_ftbv_hook, "find_task_by_vpid",
-				    "dlc_ftbv_wrap", DS_HOOK_GUARD_CALLER,
-				    (void **)&dlc_ftbv_orig);
 	if (ret) {
 		pr_err("[E] [droid_lkm_vendor] ghost: hook find_task_by_vpid failed %d\n", ret);
 		goto err_free_task;
