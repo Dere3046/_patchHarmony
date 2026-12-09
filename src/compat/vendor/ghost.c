@@ -353,11 +353,20 @@ static void dlc_ghost_free_task(bool sync)
 
 	WRITE_ONCE(dlc_ghost_ready, false);
 	task = xchg(&dlc_ghost_task, NULL);
-	if (task) {
-		if (sync)
-			synchronize_rcu();
-		kfree(task);
+	if (!task)
+		return;
+	if (sync) {
+		unsigned int usage;
+
+		synchronize_rcu();
+		usage = refcount_read(dlc_ghost_at(task, DLC_GHOST_F_USAGE));
+		if (usage != 0x40000000) {
+			pr_warn("[W] [droid_lkm_vendor] ghost: sentinel still referenced (usage=0x%x), retaining on unload\n",
+				usage);
+			return;
+		}
 	}
+	kfree(task);
 }
 
 static void dlc_ghost_prewarm(void)
@@ -383,7 +392,10 @@ static void dlc_ghost_prewarm(void)
 
 void dlc_ghost_exit(void)
 {
-	ds_hook_remove(&dlc_ftbv_hook);
+	if (dlc_ftbv_hook.live && ds_hook_remove(&dlc_ftbv_hook)) {
+		pr_warn("[W] [droid_lkm_vendor] ghost: hook removal failed, retaining sentinel\n");
+		return;
+	}
 	dlc_ghost_free_task(true);
 }
 

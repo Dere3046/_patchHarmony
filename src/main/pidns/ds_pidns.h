@@ -35,6 +35,7 @@ extern const struct proc_ns_operations droid_lkm_pidns_for_children_ops;
 
 int droid_lkm_pidns_init(void);
 
+void droid_lkm_pidns_stop_reaper(void);
 void droid_lkm_pidns_exit(void);
 void droid_lkm_pidns_exit_cleanup(struct task_struct *task);
 bool droid_lkm_pidns_nsproxy_enabled(void);
@@ -59,6 +60,7 @@ const char *droid_lkm_pidns_backends(void);
 int droid_lkm_pidns_reboot(struct pid_namespace *ns, int cmd);
 
 void droid_lkm_pidns_queue_zap(struct pid_namespace *ns);
+void droid_lkm_reaper_wake(void);
 
 void droid_lkm_pidns_sysctl_init(void);
 void droid_lkm_pidns_sysctl_exit(void);

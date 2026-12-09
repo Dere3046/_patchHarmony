@@ -246,6 +246,7 @@ static int droid_lkm_ipcns_adopt_kernel(struct ipc_namespace *ns)
 	list_add_tail(&e->node, &droid_lkm_ipcns_list);
 	atomic_inc(&droid_lkm_ipcns_adopted_count);
 	spin_unlock_irq(&droid_lkm_ipcns_lock);
+	droid_lkm_keepalive_pin();
 
 	droid_lkm_dbg("ipcns %p kernel created, module state filled in\n", ns);
 	return 0;
@@ -391,6 +392,7 @@ __nocfi noinline struct ipc_namespace *droid_lkm_ipcns_create(void)
 	list_add_tail(&e->node, &droid_lkm_ipcns_list);
 	atomic_inc(&droid_lkm_ipcns_created_count);
 	spin_unlock_irq(&droid_lkm_ipcns_lock);
+	droid_lkm_keepalive_pin();
 
 	droid_lkm_dbg("ipcns %p created inum=%u\n", ns, ns->ns.inum);
 	return ns;
@@ -845,10 +847,12 @@ __nocfi noinline void droid_lkm_ipcns_exit(void)
 	if (!droid_lkm_layout_trusted())
 		return;
 
-	if (droid_lkm_copy_ipcs_hook.live)
-		ds_hook_remove(&droid_lkm_copy_ipcs_hook);
-	if (droid_lkm_put_ipcns_hook.live)
-		ds_hook_remove(&droid_lkm_put_ipcns_hook);
+	if (droid_lkm_copy_ipcs_hook.live &&
+	    !ds_hook_remove(&droid_lkm_copy_ipcs_hook))
+		WRITE_ONCE(droid_lkm_copy_ipcs_orig, NULL);
+	if (droid_lkm_put_ipcns_hook.live &&
+	    !ds_hook_remove(&droid_lkm_put_ipcns_hook))
+		WRITE_ONCE(droid_lkm_put_ipcns_orig, NULL);
 
 	spin_lock_irqsave(&droid_lkm_ipcns_lock, flags);
 	droid_lkm_ipcns_wq_open = false;
@@ -860,8 +864,6 @@ __nocfi noinline void droid_lkm_ipcns_exit(void)
 		destroy_workqueue(droid_lkm_ipcns_wq);
 		droid_lkm_ipcns_wq = NULL;
 	}
-	WRITE_ONCE(droid_lkm_copy_ipcs_orig, NULL);
-	WRITE_ONCE(droid_lkm_put_ipcns_orig, NULL);
 
 	droid_lkm_ipc_proc_exit();
 

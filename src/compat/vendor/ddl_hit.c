@@ -91,10 +91,7 @@ int dlc_ddl_hit_init(void)
 	if (!dlc_vendor_syms.ddl_sdata || !dlc_vendor_syms.ddl_update)
 		return 0;
 
-	if (!ds_compat_layout_init(&dlc_ddl_layout_table)) {
-		pr_warn("[W] [droid_lkm_vendor] ddl: task_struct layout unavailable, hook skipped\n");
-		return 0;
-	}
+	(void)ds_compat_layout_init(&dlc_ddl_layout_table);
 	for (i = 0; i < ARRAY_SIZE(dlc_ddl_fields); i++) {
 		const struct ds_compat_field *f = &dlc_ddl_fields[i];
 

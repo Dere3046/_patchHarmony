@@ -212,6 +212,7 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 		list_add_tail(&e->node, &droid_lkm_pidns_list);
 		atomic_inc(&droid_lkm_pidns_count);
 		spin_unlock_irq(&droid_lkm_pidns_lock);
+		droid_lkm_keepalive_pin();
 		return ns;
 	}
 #endif
@@ -265,6 +266,7 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 	list_add_tail(&e->node, &droid_lkm_pidns_list);
 	atomic_inc(&droid_lkm_pidns_count);
 	spin_unlock_irq(&droid_lkm_pidns_lock);
+	droid_lkm_keepalive_pin();
 
 	droid_lkm_dbg("pidns %p created level=%u inum=%u\n", ns, level,
 		      droid_lkm_pidns_ns(ns)->inum);
@@ -874,9 +876,42 @@ __nocfi noinline void droid_lkm_pidns_exit_cleanup(struct task_struct *task)
 }
 
 #ifdef DROID_LKM_NATIVE_PID
+static bool droid_lkm_pidns_native_layout_ok(void)
+{
+	static const enum droid_lkm_field_id native_fields[] = {
+		DROID_LKM_F_PID_NS_IDR,
+		DROID_LKM_F_PID_NS_LEVEL,
+		DROID_LKM_F_PID_NS_PARENT,
+		DROID_LKM_F_PID_NS_PID_CACHEP,
+		DROID_LKM_F_PID_NS_CHILD_REAPER,
+		DROID_LKM_F_PID_NS_USER_NS,
+		DROID_LKM_F_PID_NS_UCOUNTS,
+		DROID_LKM_F_PID_NS_PID_ALLOCATED,
+		DROID_LKM_F_PID_NS_NS,
+		DROID_LKM_F_PID_NS_REBOOT,
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(native_fields); i++) {
+		enum droid_lkm_field_id f = native_fields[i];
+
+		if (!droid_lkm_layout_ok(f) ||
+		    droid_lkm_layout_off(f) != droid_lkm_layout_build_off(f)) {
+			droid_lkm_warn("pidns native: pid_namespace field %u offset live=%u != build=%u, use pid_impl=main\n",
+				       (unsigned int)f, droid_lkm_layout_off(f),
+				       droid_lkm_layout_build_off(f));
+			return false;
+		}
+	}
+	return true;
+}
+
 static int droid_lkm_pidns_init_native(void)
 {
 	int ret;
+
+	if (!droid_lkm_pidns_native_layout_ok())
+		return -EOPNOTSUPP;
 
 	ret = droid_native_pidns_init();
 	if (ret)
@@ -1005,6 +1040,16 @@ static void droid_lkm_pidns_retire_reapers(void)
 	spin_unlock_irqrestore(&droid_lkm_pidns_lock, flags);
 }
 
+void droid_lkm_pidns_stop_reaper(void)
+{
+	droid_lkm_pidns_retire_reapers();
+
+	if (droid_lkm_reaper_task) {
+		kthread_stop(droid_lkm_reaper_task);
+		droid_lkm_reaper_task = NULL;
+	}
+}
+
 __nocfi noinline void droid_lkm_pidns_exit(void)
 {
 	struct droid_lkm_pidns_entry *e;
@@ -1026,12 +1071,7 @@ __nocfi noinline void droid_lkm_pidns_exit(void)
 		droid_native_nsproxy_exit();
 #endif
 
-	droid_lkm_pidns_retire_reapers();
-
-	if (droid_lkm_reaper_task) {
-		kthread_stop(droid_lkm_reaper_task);
-		droid_lkm_reaper_task = NULL;
-	}
+	droid_lkm_pidns_stop_reaper();
 
 	for (;;) {
 		struct pid_namespace *zns;

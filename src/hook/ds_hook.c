@@ -447,11 +447,13 @@ int ds_hook_remove(struct ds_hook *h)
 	} else {
 		ret = hk_hook_remove(&h->hook);
 	}
-	if (ret)
+	if (ret) {
 		ds_hook_warn("hook %s did not come back (%d)\n", h->name, ret);
+		return ret;
+	}
 	WRITE_ONCE(h->live, false);
 	ds_hook_untrack(h);
-	return ret;
+	return 0;
 }
 
 void ds_hook_exit(void)

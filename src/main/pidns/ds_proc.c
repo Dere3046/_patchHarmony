@@ -6,6 +6,7 @@
 #include <linux/atomic.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
 #include <linux/fs.h>
 #include <linux/dcache.h>
 #include <linux/namei.h>
@@ -94,7 +95,7 @@ static enum droid_lkm_ns_kind droid_lkm_ns_name_kind(const char *name, unsigned 
  */
 #define DROID_LKM_NS_KIND_MAX 4
 
-static const struct droid_lkm_ns_kind_reg *droid_lkm_ns_kinds[DROID_LKM_NS_KIND_MAX];
+static const struct droid_lkm_ns_kind_reg __rcu *droid_lkm_ns_kinds[DROID_LKM_NS_KIND_MAX];
 static DEFINE_MUTEX(droid_lkm_ns_kinds_lock);
 static atomic_t droid_lkm_ns_kind_count = ATOMIC_INIT(0);
 
@@ -107,14 +108,18 @@ DROID_LKM_ENTRY int droid_lkm_ns_kind_register(const struct droid_lkm_ns_kind_re
 
 	mutex_lock(&droid_lkm_ns_kinds_lock);
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
-		if (droid_lkm_ns_kinds[i] == kind) {
+		if (rcu_dereference_protected(
+			    droid_lkm_ns_kinds[i],
+			    lockdep_is_held(&droid_lkm_ns_kinds_lock)) == kind) {
 			mutex_unlock(&droid_lkm_ns_kinds_lock);
 			return 0;
 		}
 	}
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
-		if (!droid_lkm_ns_kinds[i]) {
-			WRITE_ONCE(droid_lkm_ns_kinds[i], kind);
+		if (!rcu_dereference_protected(
+			    droid_lkm_ns_kinds[i],
+			    lockdep_is_held(&droid_lkm_ns_kinds_lock))) {
+			rcu_assign_pointer(droid_lkm_ns_kinds[i], kind);
 			atomic_inc(&droid_lkm_ns_kind_count);
 			mutex_unlock(&droid_lkm_ns_kinds_lock);
 			return 0;
@@ -132,8 +137,10 @@ DROID_LKM_ENTRY void droid_lkm_ns_kind_unregister(const struct droid_lkm_ns_kind
 
 	mutex_lock(&droid_lkm_ns_kinds_lock);
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
-		if (droid_lkm_ns_kinds[i] == kind) {
-			WRITE_ONCE(droid_lkm_ns_kinds[i], NULL);
+		if (rcu_dereference_protected(
+			    droid_lkm_ns_kinds[i],
+			    lockdep_is_held(&droid_lkm_ns_kinds_lock)) == kind) {
+			RCU_INIT_POINTER(droid_lkm_ns_kinds[i], NULL);
 			atomic_dec(&droid_lkm_ns_kind_count);
 			removed = true;
 		}
@@ -157,7 +164,7 @@ static __nocfi struct dentry *droid_lkm_ns_kind_lookup(struct dentry *dentry,
 	rcu_read_lock();
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
 		const struct droid_lkm_ns_kind_reg *kind =
-			READ_ONCE(droid_lkm_ns_kinds[i]);
+			rcu_dereference(droid_lkm_ns_kinds[i]);
 
 		if (!kind)
 			continue;
