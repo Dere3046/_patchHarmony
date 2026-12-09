@@ -63,6 +63,9 @@ int ds_hook_install_kprobe_guard(struct ds_hook *h, const char *sym,
 				  void **orig);
 int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
 			 const char *sym, const char *wrap, void **orig);
+int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
+			       const char *sym, const char *wrap,
+			       enum ds_hook_guard guard, void **orig);
 
 /* a replacement whose absence refuses the load unless degrade=1 */
 int ds_hook_install_critical(struct ds_hook *h, const char *sym,

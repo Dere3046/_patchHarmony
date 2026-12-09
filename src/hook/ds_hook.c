@@ -330,14 +330,17 @@ int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
 					    orig);
 }
 
-int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
-			 const char *sym, const char *wrap, void **orig)
+int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
+			       const char *sym, const char *wrap,
+			       enum ds_hook_guard guard, void **orig)
 {
 	unsigned long val = (unsigned long)repl;
 	unsigned long old, expected, field;
 	int ret;
 
 	if (!h || !slot || !repl || !sym || !wrap)
+		return -EINVAL;
+	if (guard != DS_HOOK_GUARD_TASK && guard != DS_HOOK_GUARD_CALLER)
 		return -EINVAL;
 	if (h->tracked)
 		return -EALREADY;
@@ -347,7 +350,7 @@ int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
 	if (expected && old != expected) {
 		ds_hook_warn("hook %s: slot holds 0x%016lx, expected 0x%016lx, trying the entry routes\n",
 			     sym, old, expected);
-		return ds_hook_install(h, sym, wrap, orig);
+		return ds_hook_install_guard(h, sym, wrap, guard, orig);
 	}
 	memset(h, 0, sizeof(*h));
 	h->name = sym;
@@ -376,7 +379,14 @@ int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
 		     sym, ret, field, hk_va_level(field), hk_va_writable(field),
 		     hk_va_to_pa(field));
 
-	return ds_hook_install(h, sym, wrap, orig);
+	return ds_hook_install_guard(h, sym, wrap, guard, orig);
+}
+
+int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
+			 const char *sym, const char *wrap, void **orig)
+{
+	return ds_hook_install_slot_guard(h, slot, repl, sym, wrap,
+					  DS_HOOK_GUARD_TASK, orig);
 }
 
 int ds_hook_install_critical_guard(struct ds_hook *h, const char *sym,
