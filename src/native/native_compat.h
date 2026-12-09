@@ -14,6 +14,7 @@
 #include <linux/user_namespace.h>
 
 extern const struct proc_ns_operations droid_native_pidns_operations;
+void droid_native_shim_init(void);
 int droid_native_ns_alloc_inum(struct ns_common *ns);
 void droid_native_ns_free_inum(struct ns_common *ns);
 void droid_native_dec_ucount(struct ucounts *ucounts, enum ucount_type type);

@@ -18,8 +18,46 @@ static struct pid_namespace *(*droid_native_real_copy_pid_ns_fn)(
 	droid_native_ns_flags_t flags, struct user_namespace *user_ns,
 	struct pid_namespace *old_ns);
 static void (*droid_native_real_put_pid_ns_fn)(struct pid_namespace *ns);
+static void (*droid_native_do_exit_fn)(long code);
+static struct ucounts *(*droid_native_inc_ucount_fn)(struct user_namespace *ns,
+						     kuid_t uid,
+						     enum ucount_type type);
+static void (*droid_native_dec_ucount_fn)(struct ucounts *ucounts,
+					  enum ucount_type type);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+static int (*droid_native_ns_common_init_fn)(struct ns_common *ns, u32 flags,
+					     const struct proc_ns_operations *ops,
+					     int inum);
+static void (*droid_native_ns_common_free_fn)(struct ns_common *ns);
+static void *droid_native_pid_ns_tree;
+static u64 (*droid_native_ns_tree_gen_id_fn)(struct ns_common *ns);
+static void (*droid_native_ns_tree_add_raw_fn)(struct ns_common *ns, void *tree);
+static void (*droid_native_ns_tree_remove_fn)(struct ns_common *ns, void *tree);
+static int (*droid_native_register_pidns_sysctls_fn)(struct pid_namespace *ns);
+static void (*droid_native_unregister_pidns_sysctls_fn)(struct pid_namespace *ns);
+#endif
 static bool droid_native_pidns_runtime_checked;
 static bool droid_native_pidns_runtime;
+
+void droid_native_shim_init(void)
+{
+	(void)droid_native_pidns_runtime_supported();
+	droid_native_do_exit_fn = (void *)droid_lkm_sym("do_exit");
+	droid_native_inc_ucount_fn = (void *)droid_lkm_sym("inc_ucount");
+	droid_native_dec_ucount_fn = (void *)droid_lkm_sym("dec_ucount");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	droid_native_ns_common_init_fn = (void *)droid_lkm_sym("__ns_common_init");
+	droid_native_ns_common_free_fn = (void *)droid_lkm_sym("__ns_common_free");
+	droid_native_pid_ns_tree = (void *)droid_lkm_sym("pid_ns_tree");
+	droid_native_ns_tree_gen_id_fn = (void *)droid_lkm_sym("ns_tree_gen_id");
+	droid_native_ns_tree_add_raw_fn = (void *)droid_lkm_sym("__ns_tree_add_raw");
+	droid_native_ns_tree_remove_fn = (void *)droid_lkm_sym("__ns_tree_remove");
+	droid_native_register_pidns_sysctls_fn =
+		(void *)droid_lkm_sym("register_pidns_sysctls");
+	droid_native_unregister_pidns_sysctls_fn =
+		(void *)droid_lkm_sym("unregister_pidns_sysctls");
+#endif
+}
 
 bool droid_native_pidns_runtime_supported(void)
 {
@@ -34,77 +72,70 @@ bool droid_native_pidns_runtime_supported(void)
 	return droid_native_pidns_runtime;
 }
 
-__nocfi struct pid_namespace *droid_native_real_copy_pid_ns(
+__nocfi noinline struct pid_namespace *droid_native_real_copy_pid_ns(
 	droid_native_ns_flags_t flags, struct user_namespace *user_ns,
 	struct pid_namespace *old_ns)
 {
 	return droid_native_real_copy_pid_ns_fn(flags, user_ns, old_ns);
 }
 
-__nocfi void droid_native_real_put_pid_ns(struct pid_namespace *ns)
+__nocfi noinline void droid_native_real_put_pid_ns(struct pid_namespace *ns)
 {
 	droid_native_real_put_pid_ns_fn(ns);
 }
 
-__nocfi int droid_native_ns_alloc_inum(struct ns_common *ns)
+__nocfi noinline int droid_native_ns_alloc_inum(struct ns_common *ns)
 {
 	return droid_lkm_ks.proc_alloc_inum(&ns->inum);
 }
 
-__nocfi void droid_native_ns_free_inum(struct ns_common *ns)
+__nocfi noinline void droid_native_ns_free_inum(struct ns_common *ns)
 {
 	droid_lkm_ks.proc_free_inum(ns->inum);
 }
 
-__nocfi void droid_native_disable_pid_allocation(struct pid_namespace *ns)
+__nocfi noinline void droid_native_disable_pid_allocation(struct pid_namespace *ns)
 {
 	droid_lkm_ks.disable_pid_allocation(ns);
 }
 
-__nocfi int droid_native_group_send_sig_info(int sig, struct kernel_siginfo *info,
+__nocfi noinline int droid_native_group_send_sig_info(int sig, struct kernel_siginfo *info,
 				     struct task_struct *p, enum pid_type type)
 {
 	return droid_lkm_ks.group_send_sig_info(sig, info, p, type);
 }
 
-__nocfi long droid_native_kernel_wait4(pid_t upid, int __user *stat_addr, int options,
+__nocfi noinline long droid_native_kernel_wait4(pid_t upid, int __user *stat_addr, int options,
 			       struct rusage __user *ru)
 {
 	return droid_lkm_ks.kernel_wait4(upid, stat_addr, options, ru);
 }
 
-__nocfi void droid_native_do_exit(long code)
+__nocfi noinline void droid_native_do_exit(long code)
 {
-	void (*fn)(long code) = (void *)droid_lkm_sym("do_exit");
-
-	if (fn)
-		fn(code);
+	if (droid_native_do_exit_fn)
+		droid_native_do_exit_fn(code);
 }
 
-__nocfi struct ucounts *droid_native_inc_ucount(struct user_namespace *ns, kuid_t uid,
+__nocfi noinline struct ucounts *droid_native_inc_ucount(struct user_namespace *ns, kuid_t uid,
 				       enum ucount_type type)
 {
-	struct ucounts *(*fn)(struct user_namespace *, kuid_t, enum ucount_type);
-
-	fn = (void *)droid_lkm_sym("inc_ucount");
-	return fn ? fn(ns, uid, type) : NULL;
+	return droid_native_inc_ucount_fn ?
+		droid_native_inc_ucount_fn(ns, uid, type) : NULL;
 }
 
-__nocfi void droid_native_dec_ucount(struct ucounts *ucounts, enum ucount_type type)
+__nocfi noinline void droid_native_dec_ucount(struct ucounts *ucounts, enum ucount_type type)
 {
-	void (*fn)(struct ucounts *, enum ucount_type);
-
-	fn = (void *)droid_lkm_sym("dec_ucount");
-	if (fn)
-		fn(ucounts, type);
+	if (droid_native_dec_ucount_fn)
+		droid_native_dec_ucount_fn(ucounts, type);
 }
 
-__nocfi struct user_namespace *droid_native_get_user_ns(struct user_namespace *ns)
+__nocfi noinline struct user_namespace *droid_native_get_user_ns(struct user_namespace *ns)
 {
 	return droid_lkm_get_user_ns(ns);
 }
 
-__nocfi void droid_native_put_user_ns(struct user_namespace *ns)
+__nocfi noinline void droid_native_put_user_ns(struct user_namespace *ns)
 {
 	put_user_ns(ns);
 }
@@ -112,65 +143,47 @@ __nocfi void droid_native_put_user_ns(struct user_namespace *ns)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 extern const struct proc_ns_operations droid_native_pidns_operations;
 
-__nocfi int droid_native_ns_common_init(struct ns_common *ns)
+__nocfi noinline int droid_native_ns_common_init(struct ns_common *ns)
 {
-	int (*fn)(struct ns_common *, u32, const struct proc_ns_operations *, int);
-
-	fn = (void *)droid_lkm_sym("__ns_common_init");
-	return fn ? fn(ns, CLONE_NEWPID, &droid_native_pidns_operations, 0) :
-		    -ENOSYS;
+	return droid_native_ns_common_init_fn ?
+		droid_native_ns_common_init_fn(ns, CLONE_NEWPID,
+					       &droid_native_pidns_operations, 0) :
+		-ENOSYS;
 }
 
-__nocfi void droid_native_ns_common_free(struct ns_common *ns)
+__nocfi noinline void droid_native_ns_common_free(struct ns_common *ns)
 {
-	void (*fn)(struct ns_common *);
-
-	fn = (void *)droid_lkm_sym("__ns_common_free");
-	if (fn)
-		fn(ns);
+	if (droid_native_ns_common_free_fn)
+		droid_native_ns_common_free_fn(ns);
 }
 #endif
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
-__nocfi int droid_native_ns_tree_add_raw(struct ns_common *ns)
+__nocfi noinline int droid_native_ns_tree_add_raw(struct ns_common *ns)
 {
-	u64 (*gen_id)(struct ns_common *);
-	void (*add_raw)(struct ns_common *, void *);
-	void *tree = (void *)droid_lkm_sym("pid_ns_tree");
-
-	gen_id = (void *)droid_lkm_sym("ns_tree_gen_id");
-	add_raw = (void *)droid_lkm_sym("__ns_tree_add_raw");
-	if (!tree || !gen_id || !add_raw)
+	if (!droid_native_pid_ns_tree || !droid_native_ns_tree_gen_id_fn ||
+	    !droid_native_ns_tree_add_raw_fn)
 		return -ENOSYS;
-	gen_id(ns);
-	add_raw(ns, tree);
+	droid_native_ns_tree_gen_id_fn(ns);
+	droid_native_ns_tree_add_raw_fn(ns, droid_native_pid_ns_tree);
 	return 0;
 }
 
-__nocfi void droid_native_ns_tree_remove_raw(struct ns_common *ns)
+__nocfi noinline void droid_native_ns_tree_remove_raw(struct ns_common *ns)
 {
-	void (*remove_raw)(struct ns_common *, void *);
-	void *tree = (void *)droid_lkm_sym("pid_ns_tree");
-
-	remove_raw = (void *)droid_lkm_sym("__ns_tree_remove");
-	if (tree && remove_raw)
-		remove_raw(ns, tree);
+	if (droid_native_pid_ns_tree && droid_native_ns_tree_remove_fn)
+		droid_native_ns_tree_remove_fn(ns, droid_native_pid_ns_tree);
 }
 
-__nocfi int droid_native_pidns_sysctl_register_raw(struct pid_namespace *ns)
+__nocfi noinline int droid_native_pidns_sysctl_register_raw(struct pid_namespace *ns)
 {
-	int (*fn)(struct pid_namespace *);
-
-	fn = (void *)droid_lkm_sym("register_pidns_sysctls");
-	return fn ? fn(ns) : -ENOSYS;
+	return droid_native_register_pidns_sysctls_fn ?
+		droid_native_register_pidns_sysctls_fn(ns) : -ENOSYS;
 }
 
-__nocfi void droid_native_pidns_sysctl_unregister_raw(struct pid_namespace *ns)
+__nocfi noinline void droid_native_pidns_sysctl_unregister_raw(struct pid_namespace *ns)
 {
-	void (*fn)(struct pid_namespace *);
-
-	fn = (void *)droid_lkm_sym("unregister_pidns_sysctls");
-	if (fn)
-		fn(ns);
+	if (droid_native_unregister_pidns_sysctls_fn)
+		droid_native_unregister_pidns_sysctls_fn(ns);
 }
 #endif

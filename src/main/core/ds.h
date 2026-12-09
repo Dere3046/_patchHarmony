@@ -72,7 +72,22 @@ droid_lkm_task_from_tasks(struct list_head *node)
 
 static inline struct task_struct *droid_lkm_next_task(struct task_struct *task)
 {
-	return droid_lkm_task_from_tasks(droid_lkm_task_tasks(task)->next);
+	return droid_lkm_task_from_tasks(
+		READ_ONCE(droid_lkm_task_tasks(task)->next));
+}
+
+static inline struct task_struct *
+droid_lkm_task_from_thread_node(struct list_head *node)
+{
+	return (struct task_struct *)((char *)node -
+		droid_lkm_layout_off(DROID_LKM_F_TASK_THREAD_NODE));
+}
+
+static inline struct list_head *
+droid_lkm_signal_thread_head(struct signal_struct *sig)
+{
+	return (struct list_head *)((char *)sig +
+		droid_lkm_layout_off(DROID_LKM_F_SIGNAL_THREAD_HEAD));
 }
 
 static inline struct mm_struct *droid_lkm_task_mm(const struct task_struct *task)

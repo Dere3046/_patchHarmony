@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 #include <linux/bitops.h>
 #include <linux/sched.h>
+#include <linux/sched/signal.h>
 #include <linux/nsproxy.h>
 #include <linux/ipc_namespace.h>
 #include <linux/pid_namespace.h>
@@ -68,11 +69,13 @@ static struct ds_compat_field droid_lkm_fields[DROID_LKM_FIELD_COUNT] = {
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_NSPROXY, task_struct, nsproxy)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_THREAD_PID, task_struct, thread_pid)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_TASKS, task_struct, tasks)
+	DROID_LKM_FIELD(DROID_LKM_F_TASK_THREAD_NODE, task_struct, thread_node)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_REAL_CRED, task_struct, real_cred)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_CRED, task_struct, cred)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_GROUP_LEADER, task_struct, group_leader)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_REAL_PARENT, task_struct, real_parent)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_SIGNAL, task_struct, signal)
+	DROID_LKM_FIELD(DROID_LKM_F_SIGNAL_THREAD_HEAD, signal_struct, thread_head)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_SIGHAND, task_struct, sighand)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_MM, task_struct, mm)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_FS, task_struct, fs)
