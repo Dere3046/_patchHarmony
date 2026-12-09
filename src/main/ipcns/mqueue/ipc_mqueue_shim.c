@@ -277,6 +277,9 @@ __nocfi noinline void droid_lkm_mq_ucounts_put(struct ucounts *ucounts)
 #endif
 }
 
+static void (*droid_lkm_p_kill_litter_super)(struct super_block *sb);
+static void (*droid_lkm_p_d_genocide)(struct dentry *parent);
+
 static bool droid_lkm_mqueue_shim_ok;
 
 static bool droid_lkm_mqueue_enabled = true;
@@ -458,6 +461,15 @@ int droid_lkm_mqueue_shim_init(void)
 	DROID_LKM_MQ_RESOLVE(droid_lkm_p_fs_context_for_mount,
 			     "fs_context_for_mount");
 	DROID_LKM_MQ_RESOLVE(droid_lkm_p_get_tree_keyed, "get_tree_keyed");
+	droid_lkm_p_kill_litter_super =
+		(typeof(droid_lkm_p_kill_litter_super))
+		droid_lkm_sym("kill_litter_super");
+	droid_lkm_p_d_genocide =
+		(typeof(droid_lkm_p_d_genocide))droid_lkm_sym("d_genocide");
+	if (!droid_lkm_p_kill_litter_super && !droid_lkm_p_d_genocide) {
+		droid_lkm_warn("mqueue shim: kill_litter_super/d_genocide not found\n");
+		missing++;
+	}
 	/*
 	 * 6.18 renamed netlink_getsockbyfilp to netlink_getsockbyfd with the
 	 * same signature, so the newer name is asked first and the old one
@@ -507,7 +519,6 @@ int droid_lkm_mqueue_shim_init(void)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 	/* get_ucounts is an inline here, the symbol test would drop the charge */
 	if (!droid_lkm_ks.ucounts_put ||
-!droid_lkm_ks.ucounts_put ||
 	    !droid_lkm_ks.ucounts_inc_rlimit || !droid_lkm_ks.ucounts_dec_rlimit)
 		droid_lkm_warn("mqueue: RLIMIT_MSGQUEUE accounting unavailable, queues not charged\n");
 #endif
@@ -575,7 +586,18 @@ struct dentry *droid_lkm_mq_simple_lookup(struct inode *dir,
 	return NULL;
 }
 
-void droid_lkm_mq_kill_sb(struct super_block *sb)
+static __nocfi noinline void droid_lkm_mq_kill_sb_call(struct super_block *sb)
 {
+	if (droid_lkm_p_kill_litter_super) {
+		droid_lkm_p_kill_litter_super(sb);
+		return;
+	}
+	if (droid_lkm_p_d_genocide && sb->s_root)
+		droid_lkm_p_d_genocide(sb->s_root);
 	kill_anon_super(sb);
+}
+
+DROID_LKM_ENTRY void droid_lkm_mq_kill_sb(struct super_block *sb)
+{
+	droid_lkm_mq_kill_sb_call(sb);
 }

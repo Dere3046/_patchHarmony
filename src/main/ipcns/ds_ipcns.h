@@ -49,6 +49,7 @@ bool droid_lkm_ipcns_in_use(struct ipc_namespace *ns);
 
 struct ipc_namespace *droid_lkm_ipcns_current(void);
 struct ipc_namespace *droid_lkm_ipcns_task_ns(struct task_struct *task);
+struct ipc_namespace *droid_lkm_ipcns_task_ns_get(struct task_struct *task);
 
 u32 droid_lkm_ipcns_off(enum droid_lkm_field_id id);
 

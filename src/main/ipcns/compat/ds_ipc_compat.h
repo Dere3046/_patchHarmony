@@ -32,6 +32,7 @@ unsigned long droid_lkm_do_mmap(struct file *file, unsigned long addr,
 void *droid_lkm_task_undo_list(struct task_struct *tsk);
 void droid_lkm_task_undo_list_set(struct task_struct *tsk, void *ul);
 struct list_head *droid_lkm_task_shm_clist(struct task_struct *tsk);
+struct list_head *droid_lkm_task_shm_clist_peek(struct task_struct *tsk);
 
 
 bool droid_lkm_task_ipc_exit_defer(struct task_struct *tsk);

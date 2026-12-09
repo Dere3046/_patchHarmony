@@ -503,19 +503,23 @@ void droid_lkm_shm_destroy_orphaned(struct ipc_namespace *ns)
 /* Locking assumes this will only be called with task == current */
 void droid_lkm_exit_shm_impl(struct task_struct *task)
 {
+	struct list_head *clist = droid_lkm_task_shm_clist_peek(task);
+
+	if (!clist)
+		return;
+
 	for (;;) {
 		struct shmid_kernel *shp;
 		struct ipc_namespace *ns;
 
 		task_lock(task);
 
-		if (list_empty(droid_lkm_task_shm_clist(task))) {
+		if (list_empty(clist)) {
 			task_unlock(task);
 			break;
 		}
 
-		shp = list_first_entry(droid_lkm_task_shm_clist(task), struct shmid_kernel,
-				shm_clist);
+		shp = list_first_entry(clist, struct shmid_kernel, shm_clist);
 
 		/*
 		 * 1) Get pointer to the ipc namespace. It is worth to say
@@ -767,6 +771,7 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
 	struct shmid_kernel *shp;
 	size_t numpages = (size + PAGE_SIZE - 1) >> PAGE_SHIFT;
 	struct file *file;
+	struct list_head *clist;
 	char name[13];
 	vm_flags_t acctflag = 0;
 
@@ -837,6 +842,14 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
 	shp->shm_file = file;
 	shp->shm_creator = current;
 
+	/* no_id can run before ipc_addid() initializes the refcount. */
+	refcount_set(&shp->shm_perm.refcount, 1);
+	clist = droid_lkm_task_shm_clist(current);
+	if (!clist) {
+		error = -ENOMEM;
+		goto no_id;
+	}
+
 	/* ipc_addid() locks shp upon success. */
 	error = ipc_addid(&shm_ids(ns), &shp->shm_perm, droid_lkm_shm_ctlmni(ns));
 	if (error < 0)
@@ -845,7 +858,7 @@ static int newseg(struct ipc_namespace *ns, struct ipc_params *params)
 	shp->ns = ns;
 
 	task_lock(current);
-	list_add(&shp->shm_clist, droid_lkm_task_shm_clist(current));
+	list_add(&shp->shm_clist, clist);
 	task_unlock(current);
 
 	/*

@@ -5,6 +5,7 @@
 
 
 #include <linux/kernel.h>
+#include <linux/atomic.h>
 #include <linux/slab.h>
 #include <linux/sched.h>
 #include <linux/hashtable.h>
@@ -32,6 +33,7 @@ struct droid_lkm_task_ipc {
 
 static DEFINE_HASHTABLE(droid_lkm_task_ipc_ht, DROID_LKM_TASK_IPC_BITS);
 static DEFINE_SPINLOCK(droid_lkm_task_ipc_lock);
+static atomic_t droid_lkm_task_ipc_count = ATOMIC_INIT(0);
 
 static LIST_HEAD(droid_lkm_deferred_list);
 static DEFINE_SPINLOCK(droid_lkm_deferred_lock);
@@ -52,6 +54,9 @@ static struct droid_lkm_task_ipc *droid_lkm_task_ipc_get(struct task_struct *tsk
 {
 	struct droid_lkm_task_ipc *e;
 	struct droid_lkm_task_ipc *dup;
+
+	if (!create && !atomic_read(&droid_lkm_task_ipc_count))
+		return NULL;
 
 	spin_lock(&droid_lkm_task_ipc_lock);
 	e = droid_lkm_task_ipc_find_locked(tsk);
@@ -75,6 +80,7 @@ static struct droid_lkm_task_ipc *droid_lkm_task_ipc_get(struct task_struct *tsk
 		return dup;
 	}
 	hash_add(droid_lkm_task_ipc_ht, &e->node, (unsigned long)tsk);
+	atomic_inc(&droid_lkm_task_ipc_count);
 	spin_unlock(&droid_lkm_task_ipc_lock);
 
 	return e;
@@ -101,6 +107,9 @@ void *droid_lkm_task_undo_list(struct task_struct *tsk)
 	struct droid_lkm_task_ipc *e;
 	void *ul = NULL;
 
+	if (!atomic_read(&droid_lkm_task_ipc_count))
+		return NULL;
+
 	spin_lock(&droid_lkm_task_ipc_lock);
 	e = droid_lkm_task_ipc_find_locked(tsk);
 	if (e)
@@ -112,7 +121,7 @@ void *droid_lkm_task_undo_list(struct task_struct *tsk)
 
 void droid_lkm_task_undo_list_set(struct task_struct *tsk, void *ul)
 {
-	struct droid_lkm_task_ipc *e = droid_lkm_task_ipc_get(tsk, true);
+	struct droid_lkm_task_ipc *e = droid_lkm_task_ipc_get(tsk, ul != NULL);
 
 	if (e) {
 		spin_lock(&droid_lkm_task_ipc_lock);
@@ -130,23 +139,31 @@ struct list_head *droid_lkm_task_shm_clist(struct task_struct *tsk)
 }
 
 
+struct list_head *droid_lkm_task_shm_clist_peek(struct task_struct *tsk)
+{
+	struct droid_lkm_task_ipc *e = droid_lkm_task_ipc_get(tsk, false);
+
+	return e ? &e->shm_clist : NULL;
+}
+
+
 bool droid_lkm_task_ipc_exit_defer(struct task_struct *tsk)
 {
 	struct droid_lkm_task_ipc *e;
-	bool queued = false;
+
+	if (likely(!atomic_read(&droid_lkm_task_ipc_count)))
+		return false;
 
 	spin_lock(&droid_lkm_task_ipc_lock);
 	e = droid_lkm_task_ipc_find_locked(tsk);
-	if (e && !e->defer_queued) {
-		e->defer_queued = true;
-		e->exit_ns = droid_lkm_ipcns_task_ns(tsk);
-		queued = true;
+	if (!e || e->defer_queued) {
+		spin_unlock(&droid_lkm_task_ipc_lock);
+		return false;
 	}
+	e->defer_queued = true;
 	spin_unlock(&droid_lkm_task_ipc_lock);
 
-	if (!queued)
-		return false;
-
+	e->exit_ns = droid_lkm_ipcns_task_ns_get(tsk);
 	get_task_struct(tsk);
 	spin_lock(&droid_lkm_deferred_lock);
 	list_add_tail(&e->defer_node, &droid_lkm_deferred_list);
@@ -172,6 +189,7 @@ void droid_lkm_task_ipc_deferred_run(void)
 	for (;;) {
 		struct droid_lkm_task_ipc *e;
 		struct task_struct *tsk;
+		struct ipc_namespace *ns;
 
 		spin_lock(&droid_lkm_deferred_lock);
 		if (list_empty(&droid_lkm_deferred_list)) {
@@ -184,11 +202,17 @@ void droid_lkm_task_ipc_deferred_run(void)
 		spin_unlock(&droid_lkm_deferred_lock);
 
 		tsk = e->task;
-		droid_lkm_exit_sem_ns(tsk, e->exit_ns);
+		ns = e->exit_ns;
+		e->exit_ns = NULL;
+		if (ns)
+			droid_lkm_exit_sem_ns(tsk, ns);
 		droid_lkm_exit_shm(tsk);
+		if (ns)
+			droid_lkm_ipcns_put(ns);
 
 		spin_lock(&droid_lkm_task_ipc_lock);
 		hash_del(&e->node);
+		atomic_dec(&droid_lkm_task_ipc_count);
 		spin_unlock(&droid_lkm_task_ipc_lock);
 		kfree(e);
 		put_task_struct(tsk);
