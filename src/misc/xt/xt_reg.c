@@ -10,10 +10,6 @@
 #include "xt_reg.h"
 #include "misc_proc.h"
 
-/*
- * registration manifest, every ported match or target file exposes an init and exit pair and
- * adds one line here
- */
 struct droid_lkm_misc_xt_item {
 	const char *name;
 	int (*init)(void);

@@ -11,7 +11,6 @@
 struct task_struct;
 struct net;
 
-/* container membership, call with rcu_read_lock() held or on a pinned task */
 bool droid_lkm_misc_is_container_task(struct task_struct *task);
 bool droid_lkm_misc_is_container_net(const struct net *net);
 

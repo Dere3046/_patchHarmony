@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Ported from net/netfilter/xt_addrtype.c (android16-6.12).
- *
- * iptables module to match inet_addr_type() of an ip.
- *
  * Copyright (c) 2004 Patrick McHardy <kaber@trash.net>
- * (C) 2007 Laszlo Attila Toth <panther@balabit.hu>
  */
 
 #include <linux/kernel.h>
@@ -28,7 +23,6 @@
 #include "misc.h"
 #include "misc_ksym.h"
 
-/* every symbol goes through the thunk table, the device trims unused ksymtab entries */
 #define xt_register_matches(...)	droid_lkm_misc_ks.xt_register_matches(__VA_ARGS__)
 #define xt_unregister_matches(...)	droid_lkm_misc_ks.xt_unregister_matches(__VA_ARGS__)
 #define inet_dev_addr_type(...)		droid_lkm_misc_ks.inet_dev_addr_type(__VA_ARGS__)

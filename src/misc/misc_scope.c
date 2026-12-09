@@ -12,11 +12,6 @@
 
 #include "misc_scope.h"
 
-/*
- * a container task runs under a namespace object this project made, the fake user namespace
- * or the fake pid namespace. both fields exist with CONFIG_USER_NS=n and CONFIG_PID_NS=n, so
- * scope needs no cross module call
- */
 bool droid_lkm_misc_is_container_task(struct task_struct *task)
 {
 	if (!task)
