@@ -18,7 +18,7 @@
 #include <linux/compat.h>
 #endif
 
-#include "ds.h"
+#include "ds_compat.h"
 #include "ds_caps.h"
 
 /*

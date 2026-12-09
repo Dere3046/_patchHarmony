@@ -10,88 +10,118 @@
 #include <linux/threads.h>
 #include <linux/types.h>
 
-#include "core.h"
 #include "ddl_hit.h"
+#include "ds_compat.h"
+#include "ds_hook.h"
 #include "vendor_syms.h"
-#include "hk_api.h"
+
+DROID_LKM_ENTRY __nocfi noinline void dlc_ddl_update_wrap(struct task_struct *p);
 
 struct dlc_ddl_entry {
 	char comm[TASK_COMM_LEN];
 	u64 hit;
 };
 
-static struct hk_hook dlc_ddl_hook;
+enum {
+	DLC_DDL_F_PID,
+	DLC_DDL_F_COMM,
+	DLC_DDL_F_COUNT
+};
 
-static void __nocfi noinline dlc_ddl_update_wrap(struct task_struct *p)
+static struct ds_compat_field dlc_ddl_fields[DLC_DDL_F_COUNT] = {
+	[DLC_DDL_F_PID] = {
+		.type = "task_struct",
+		.member = "pid",
+		.build = offsetof(struct task_struct, pid),
+		.build_size = sizeof(pid_t),
+	},
+	[DLC_DDL_F_COMM] = {
+		.type = "task_struct",
+		.member = "comm",
+		.build = offsetof(struct task_struct, comm),
+		.build_size = TASK_COMM_LEN,
+	},
+};
+
+static struct ds_compat_type dlc_ddl_types[] = {
+	{ .name = "task_struct", .build = sizeof(struct task_struct) },
+};
+
+static struct ds_compat_layout dlc_ddl_layout_table = {
+	.module = "droid_lkm_vendor",
+	.fields = dlc_ddl_fields,
+	.nfields = ARRAY_SIZE(dlc_ddl_fields),
+	.types = dlc_ddl_types,
+	.ntypes = ARRAY_SIZE(dlc_ddl_types),
+};
+
+static struct ds_hook dlc_ddl_hook;
+static u32 dlc_ddl_pid_off;
+static u32 dlc_ddl_comm_off;
+
+DROID_LKM_ENTRY __nocfi noinline void dlc_ddl_update_wrap(struct task_struct *p)
 {
 	struct dlc_ddl_entry *entry;
 	void *base = dlc_vendor_syms.ddl_sdata;
+	char comm[TASK_COMM_LEN];
+	pid_t pid;
 
-	hk_hook_leave(&dlc_ddl_hook);
-
-	if (!p || !base || p->pid <= 0 || p->pid >= PID_MAX_DEFAULT)
+	if (!p || !base)
 		return;
 
-	entry = (struct dlc_ddl_entry *)base + p->pid;
-	if (!entry->comm[0] ||
-	    strncmp(p->comm, entry->comm, strlen(p->comm))) {
+	pid = *(const pid_t *)((const char *)p + dlc_ddl_pid_off);
+	if (pid <= 0 || pid >= PID_MAX_DEFAULT)
+		return;
+
+	memcpy(comm, (const char *)p + dlc_ddl_comm_off, TASK_COMM_LEN - 1);
+	comm[TASK_COMM_LEN - 1] = '\0';
+	entry = (struct dlc_ddl_entry *)base + pid;
+	if (!entry->comm[0] || strncmp(comm, entry->comm, TASK_COMM_LEN)) {
 		memset(entry, 0, sizeof(*entry));
-		strscpy(entry->comm, p->comm, TASK_COMM_LEN);
+		strscpy(entry->comm, comm, TASK_COMM_LEN);
 	}
 	entry->hit++;
 }
 
 int dlc_ddl_hit_init(void)
 {
-	struct hk_inspect_info info = HK_INSPECT_INIT;
-	struct hk_hook_cfg cfg = HK_HOOK_CFG_INIT;
+	unsigned int i;
 	int ret;
 
 	if (!dlc_vendor_syms.ddl_sdata || !dlc_vendor_syms.ddl_update)
 		return 0;
 
-	if (!hk_inspect("update_ddl_hit_history", 0, HK_INSPECT_F_INLINE,
-			&info) &&
-	    info.addr && info.inline_state != HK_INLINE_PLAIN)
-		pr_warn("[W] [droid_lkm_vendor] ddl: entry state %d (%s), text route skipped\n",
-			info.inline_state,
-			info.inline_reason ? info.inline_reason : "?");
-	else {
-		memset(&dlc_ddl_hook, 0, sizeof(dlc_ddl_hook));
-		cfg.mode = HK_HOOK_INLINE;
-		cfg.name = "update_ddl_hit_history";
-		cfg.repl_name = "dlc_ddl_update_wrap";
-		cfg.ret_mode = HK_INLINE_RET_X17;
-		ret = hk_hook_install(&dlc_ddl_hook, &cfg);
-		if (!ret) {
-			pr_info("[I] [droid_lkm_vendor] ddl: update_ddl_hit_history on the text route\n");
-			return 0;
-		}
-		pr_warn("[W] [droid_lkm_vendor] ddl: text route refused %d, trying kprobe\n",
-			ret);
-	}
-
-	memset(&dlc_ddl_hook, 0, sizeof(dlc_ddl_hook));
-	cfg = (struct hk_hook_cfg)HK_HOOK_CFG_INIT;
-	cfg.mode = HK_HOOK_KPROBE;
-	cfg.flags = HK_HOOK_F_TASK_GUARD;
-	cfg.addr = (unsigned long)dlc_vendor_syms.ddl_update;
-	cfg.repl = dlc_ddl_update_wrap;
-	cfg.adjust = hk_kprobe_adjust_pad;
-	ret = hk_hook_install(&dlc_ddl_hook, &cfg);
-	if (ret) {
-		pr_warn("[W] [droid_lkm_vendor] ddl: no route took update_ddl_hit_history (%d)\n",
-			ret);
+	if (!ds_compat_layout_init(&dlc_ddl_layout_table)) {
+		pr_warn("[W] [droid_lkm_vendor] ddl: task_struct layout unavailable, hook skipped\n");
 		return 0;
 	}
-	pr_info("[I] [droid_lkm_vendor] ddl: update_ddl_hit_history on the kprobe route\n");
+	for (i = 0; i < ARRAY_SIZE(dlc_ddl_fields); i++) {
+		const struct ds_compat_field *f = &dlc_ddl_fields[i];
+
+		if ((f->state == DS_COMPAT_OK ||
+		     f->state == DS_COMPAT_VERIFIED ||
+		     f->state == DS_COMPAT_ANCHORED) &&
+		    (f->state != DS_COMPAT_OK || f->live_size == f->build_size))
+			continue;
+		pr_warn("[W] [droid_lkm_vendor] ddl: task_struct.%s layout %s (size %u, expected %u), hook skipped\n",
+			f->member, ds_compat_state_name(f->state),
+			f->live_size, f->build_size);
+		return 0;
+	}
+	dlc_ddl_pid_off = dlc_ddl_fields[DLC_DDL_F_PID].live;
+	dlc_ddl_comm_off = dlc_ddl_fields[DLC_DDL_F_COMM].live;
+
+	ret = ds_hook_install_guard(&dlc_ddl_hook, "update_ddl_hit_history",
+				    "dlc_ddl_update_wrap", DS_HOOK_GUARD_CALLER,
+				    NULL);
+	if (ret)
+		pr_warn("[W] [droid_lkm_vendor] ddl: no route took update_ddl_hit_history (%d)\n",
+			ret);
 	return 0;
 }
 
 void dlc_ddl_hit_exit(void)
 {
-	if (dlc_ddl_hook.state == HK_HOOK_IDLE)
-		return;
-
-	hk_hook_remove(&dlc_ddl_hook);
+	if (dlc_ddl_hook.live)
+		ds_hook_remove(&dlc_ddl_hook);
 }
