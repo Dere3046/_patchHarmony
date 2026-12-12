@@ -3,8 +3,10 @@
  * Copyright (C) 2026 dere3046
  */
 
+#include <linux/atomic.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+#include <linux/mutex.h>
 #include <linux/fs.h>
 #include <linux/dcache.h>
 #include <linux/namei.h>
@@ -13,6 +15,7 @@
 #include <linux/proc_ns.h>
 #include <linux/pid.h>
 #include <linux/pid_namespace.h>
+#include <linux/rcupdate.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/string.h>
@@ -42,6 +45,7 @@ static struct inode *(*droid_lkm_proc_pid_make_inode)(struct super_block *sb,
 static const struct proc_ns_operations *droid_lkm_host_pid_ops;
 static const struct proc_ns_operations *droid_lkm_host_pidfc_ops;
 static const struct proc_ns_operations *droid_lkm_host_ipc_ops;
+static bool droid_lkm_proc_pinned;
 
 static __nocfi noinline struct dentry *droid_lkm_ns_instantiate(struct dentry *dentry,
 					struct task_struct *task,
@@ -91,8 +95,9 @@ static enum droid_lkm_ns_kind droid_lkm_ns_name_kind(const char *name, unsigned 
  */
 #define DROID_LKM_NS_KIND_MAX 4
 
-static const struct droid_lkm_ns_kind_reg *droid_lkm_ns_kinds[DROID_LKM_NS_KIND_MAX];
+static const struct droid_lkm_ns_kind_reg __rcu *droid_lkm_ns_kinds[DROID_LKM_NS_KIND_MAX];
 static DEFINE_MUTEX(droid_lkm_ns_kinds_lock);
+static atomic_t droid_lkm_ns_kind_count = ATOMIC_INIT(0);
 
 DROID_LKM_ENTRY int droid_lkm_ns_kind_register(const struct droid_lkm_ns_kind_reg *kind)
 {
@@ -103,14 +108,19 @@ DROID_LKM_ENTRY int droid_lkm_ns_kind_register(const struct droid_lkm_ns_kind_re
 
 	mutex_lock(&droid_lkm_ns_kinds_lock);
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
-		if (droid_lkm_ns_kinds[i] == kind) {
+		if (rcu_dereference_protected(
+			    droid_lkm_ns_kinds[i],
+			    lockdep_is_held(&droid_lkm_ns_kinds_lock)) == kind) {
 			mutex_unlock(&droid_lkm_ns_kinds_lock);
 			return 0;
 		}
 	}
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
-		if (!droid_lkm_ns_kinds[i]) {
-			droid_lkm_ns_kinds[i] = kind;
+		if (!rcu_dereference_protected(
+			    droid_lkm_ns_kinds[i],
+			    lockdep_is_held(&droid_lkm_ns_kinds_lock))) {
+			rcu_assign_pointer(droid_lkm_ns_kinds[i], kind);
+			atomic_inc(&droid_lkm_ns_kind_count);
 			mutex_unlock(&droid_lkm_ns_kinds_lock);
 			return 0;
 		}
@@ -122,14 +132,22 @@ EXPORT_SYMBOL_GPL(droid_lkm_ns_kind_register);
 
 DROID_LKM_ENTRY void droid_lkm_ns_kind_unregister(const struct droid_lkm_ns_kind_reg *kind)
 {
+	bool removed = false;
 	int i;
 
 	mutex_lock(&droid_lkm_ns_kinds_lock);
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
-		if (droid_lkm_ns_kinds[i] == kind)
-			droid_lkm_ns_kinds[i] = NULL;
+		if (rcu_dereference_protected(
+			    droid_lkm_ns_kinds[i],
+			    lockdep_is_held(&droid_lkm_ns_kinds_lock)) == kind) {
+			RCU_INIT_POINTER(droid_lkm_ns_kinds[i], NULL);
+			atomic_dec(&droid_lkm_ns_kind_count);
+			removed = true;
+		}
 	}
 	mutex_unlock(&droid_lkm_ns_kinds_lock);
+	if (removed)
+		synchronize_rcu();
 }
 EXPORT_SYMBOL_GPL(droid_lkm_ns_kind_unregister);
 
@@ -140,9 +158,13 @@ static __nocfi struct dentry *droid_lkm_ns_kind_lookup(struct dentry *dentry,
 	const struct proc_ns_operations *ops = NULL;
 	int i;
 
-	mutex_lock(&droid_lkm_ns_kinds_lock);
+	if (likely(!atomic_read(&droid_lkm_ns_kind_count)))
+		return fallback;
+
+	rcu_read_lock();
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
-		const struct droid_lkm_ns_kind_reg *kind = droid_lkm_ns_kinds[i];
+		const struct droid_lkm_ns_kind_reg *kind =
+			rcu_dereference(droid_lkm_ns_kinds[i]);
 
 		if (!kind)
 			continue;
@@ -152,7 +174,7 @@ static __nocfi struct dentry *droid_lkm_ns_kind_lookup(struct dentry *dentry,
 		ops = kind->ops_for(task);
 		break;
 	}
-	mutex_unlock(&droid_lkm_ns_kinds_lock);
+	rcu_read_unlock();
 
 	if (!ops)
 		return fallback;
@@ -160,8 +182,9 @@ static __nocfi struct dentry *droid_lkm_ns_kind_lookup(struct dentry *dentry,
 	return droid_lkm_ns_instantiate(dentry, task, ops);
 }
 
-static __nocfi noinline struct dentry *droid_lkm_ns_lookup(struct inode *dir, struct dentry *dentry,
-				   unsigned int flags)
+static DROID_LKM_ENTRY __nocfi noinline struct dentry *
+droid_lkm_ns_lookup(struct inode *dir, struct dentry *dentry,
+		    unsigned int flags)
 {
 	enum droid_lkm_ns_kind kind;
 	struct task_struct *task;
@@ -177,6 +200,8 @@ static __nocfi noinline struct dentry *droid_lkm_ns_lookup(struct inode *dir, st
 	if (!kind) {
 		struct dentry *reg;
 
+		if (likely(!atomic_read(&droid_lkm_ns_kind_count)))
+			return res;
 		task = get_proc_task(dir);
 		if (!task)
 			return res;
@@ -312,6 +337,7 @@ int droid_lkm_proc_init(void)
 		droid_lkm_orig_ns_lookup = NULL;
 		return -EBUSY;
 	}
+	droid_lkm_proc_pinned = true;
 	droid_lkm_dbg("ns hook is permanent: module pinned (rmmod -> -EBUSY)\n");
 
 	/*
@@ -334,5 +360,9 @@ void droid_lkm_proc_exit(void)
 	if (droid_lkm_nsdir_hook.live) {
 		ds_hook_remove(&droid_lkm_nsdir_hook);
 		droid_lkm_orig_ns_lookup = NULL;
+	}
+	if (droid_lkm_proc_pinned) {
+		droid_lkm_proc_pinned = false;
+		module_put(THIS_MODULE);
 	}
 }

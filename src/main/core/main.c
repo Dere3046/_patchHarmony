@@ -223,6 +223,8 @@ err_slot:
 	droid_lkm_proc_exit();
 	droid_lkm_slot_exit();
 err_ipcns:
+	droid_lkm_pidns_stop_reaper();
+	droid_lkm_task_ipc_deferred_run();
 	droid_lkm_ipcns_exit();
 
 	droid_lkm_mqueue_fs_teardown();
@@ -248,6 +250,7 @@ static void __exit droid_lkm_exit(void)
 	droid_lkm_proc_exit();
 	droid_lkm_slot_exit();
 
+	droid_lkm_pidns_stop_reaper();
 	droid_lkm_task_ipc_deferred_run();
 	droid_lkm_ipcns_exit();
 

@@ -31,6 +31,7 @@ struct ipc_namespace *droid_lkm_copy_ipcs_wrap(unsigned long flags,
 					       struct user_namespace *user_ns,
 					       struct ipc_namespace *old_ns);
 void droid_lkm_put_ipcns_wrap(struct ipc_namespace *ns);
+void droid_lkm_ipcns_ops_put_wrap(struct ns_common *ns);
 
 
 bool droid_lkm_ipcns_is_host(struct ipc_namespace *ns);
@@ -49,6 +50,7 @@ bool droid_lkm_ipcns_in_use(struct ipc_namespace *ns);
 
 struct ipc_namespace *droid_lkm_ipcns_current(void);
 struct ipc_namespace *droid_lkm_ipcns_task_ns(struct task_struct *task);
+struct ipc_namespace *droid_lkm_ipcns_task_ns_get(struct task_struct *task);
 
 u32 droid_lkm_ipcns_off(enum droid_lkm_field_id id);
 

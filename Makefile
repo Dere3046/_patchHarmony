@@ -6,7 +6,7 @@ MDIR := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 # make clean would wipe every target
 ODIR := $(MDIR)/out/$(if $(VER),$(VER),unknown)
 
-DEPS := Type_info KernCall HooKern vendorcompat
+DEPS := Type_info KernCall HooKern
 include $(MDIR)/mk/deps.mk
 
 # both ko's link the whole type info reader now
@@ -18,13 +18,10 @@ DEPS_OBJS_ALL := $(filter-out deps/HooKern/lib/hk_binder.o deps/HooKern/lib/hk_l
 # second ko in the same Kbuild: vendor compatibility fixups
 #   ghost task fallback for find_task_by_vpid
 #   oppo ddl history bounds
-# the vendor module supports 6.6 and 6.12 only; the main module is the one
-# being ported to the other branches
 VENDOR_VER := $(shell sed -n 's/.*UTS_RELEASE "\([0-9]*\.[0-9]*\).*/\1/p' \
 	$(KDIR)/include/generated/utsrelease.h 2>/dev/null)
-DLKM_OPT := $(strip $(if $(filter 6.6 6.12,$(VENDOR_VER)),\
-	$(shell grep -q ' nop_mnt_idmap$$' $(KDIR)/System.map 2>/dev/null && echo m),))
-obj-$(DLKM_OPT) += droid_lkm_vendor.o
+VENDOR_OPT := $(strip $(if $(filter 5.10 5.15 6.1 6.6 6.12 6.18,$(VENDOR_VER)),m,))
+obj-$(VENDOR_OPT) += droid_lkm_vendor.o
 DLC_VENDOR_OBJS := src/compat/vendor/compat_main.o src/compat/vendor/ghost.o \
 	src/compat/vendor/ddl_hit.o src/compat/vendor/vendor_syms.o \
 	src/compat/ds_compat.o src/compat/ds_layout_anchor.o \
@@ -33,7 +30,7 @@ droid_lkm_vendor-y := $(DLC_VENDOR_OBJS) $(DEPS_OBJS_ALL)
 
 # droid_lkm_misc.o is not built yet, it is unfinished; re-enable it with the
 # line below once its sources are ready
-# obj-$(DLKM_OPT) += droid_lkm_misc.o
+# obj-$(VENDOR_OPT) += droid_lkm_misc.o
 DLM_OBJS := src/misc/misc_main.o \
 	src/misc/misc_ksym.o \
 	src/misc/misc_scope.o \
@@ -163,6 +160,8 @@ droid_lkm-y := src/main/core/main.o src/main/core/ds_features.o \
 	$(DEPS_OBJS_ALL)
 
 ccflags-y += -std=gnu11
+# CALLER_GUARD relies on wrapper calls returning inside THIS_MODULE.
+ccflags-y += -fno-optimize-sibling-calls
 ccflags-y += -Wno-declaration-after-statement
 # dead static hk_build_jump in HooKern
 ccflags-y += -Wno-unused-function

@@ -45,6 +45,12 @@ static bool droid_lkm_status_hooked;
 static int (*droid_lkm_status_orig)(struct seq_file *m, struct pid_namespace *ns,
 				    struct pid *pid, struct task_struct *task);
 
+/* 6.18 builds with -Wmissing-prototypes */
+DROID_LKM_ENTRY __nocfi noinline int droid_lkm_status_wrap(struct seq_file *m,
+					   struct pid_namespace *ns,
+					   struct pid *pid,
+					   struct task_struct *task);
+
 // insert stays off until init finds the seq_file offsets
 static bool droid_lkm_status_can_insert;
 static bool droid_lkm_status_seq_bad;
@@ -150,18 +156,23 @@ static __nocfi noinline void droid_lkm_status_append_block(struct seq_file *m,
 static bool droid_lkm_status_at(const char *buf, unsigned long count,
 				unsigned long *at)
 {
-	unsigned long i;
+	const char *p = buf;
+	const char *end = buf + count;
 
-	for (i = 0; i + 8 < count; i++) {
-		if (buf[i] != '\n' || memcmp(buf + i + 1, "Groups:", 7))
-			continue;
-		for (i++; i < count; i++) {
-			if (buf[i] == '\n') {
-				*at = i;
-				return true;
-			}
+	while (p + 8 < end) {
+		const char *nl = memchr(p, '\n', end - p - 8);
+
+		if (!nl)
+			break;
+		if (!memcmp(nl + 1, "Groups:", 7)) {
+			const char *eol = memchr(nl + 8, '\n', end - (nl + 8));
+
+			if (!eol)
+				return false;
+			*at = (unsigned long)(eol - buf);
+			return true;
 		}
-		break;
+		p = nl + 1;
 	}
 
 	return false;
@@ -279,17 +290,10 @@ int droid_lkm_status_init(void)
 		droid_lkm_status_can_insert = !droid_lkm_status_append;
 	}
 
-	ret = ds_hook_install_text(&droid_lkm_status_hook, "proc_pid_status",
-				   "droid_lkm_status_wrap",
-				   (void **)&droid_lkm_status_orig);
-	if (ret) {
-		droid_lkm_warn("NSpid emulation: proc_pid_status text route refused (%d), trying kprobe\n",
-			       ret);
-		ret = ds_hook_install_kprobe(&droid_lkm_status_hook,
-					     "proc_pid_status",
-					     "droid_lkm_status_wrap",
-					     (void **)&droid_lkm_status_orig);
-	}
+	ret = ds_hook_install_guard(&droid_lkm_status_hook, "proc_pid_status",
+				    "droid_lkm_status_wrap",
+				    DS_HOOK_GUARD_CALLER,
+				    (void **)&droid_lkm_status_orig);
 	if (ret) {
 		droid_lkm_warn("NSpid emulation skipped, proc_pid_status hook failed (%d)\n",
 			       ret);

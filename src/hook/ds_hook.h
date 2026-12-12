@@ -7,6 +7,7 @@
 #define DS_HOOK_H
 
 #include <linux/compiler.h>
+#include <linux/list.h>
 #include <linux/types.h>
 
 #include "hk_api.h"
@@ -30,6 +31,7 @@ enum ds_hook_guard {
 };
 
 struct ds_hook {
+	struct list_head node;
 	const char *name;	/* the target as it was named, for the report */
 	struct hk_hook hook;	/* transport handle for inline and kprobe routes */
 	void **slot;		/* the field the slot route wrote */
@@ -38,6 +40,7 @@ struct ds_hook {
 	unsigned long orig;	/* what the replacement calls to reach the original */
 	enum ds_hook_route route;
 	bool live;
+	bool tracked;
 };
 
 /* the module parameters take effect here, before the first install */
@@ -55,15 +58,28 @@ int ds_hook_install_text(struct ds_hook *h, const char *sym, const char *wrap,
 			 void **orig);
 int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
 			   const char *wrap, void **orig);
+int ds_hook_install_kprobe_guard(struct ds_hook *h, const char *sym,
+				  const char *wrap, enum ds_hook_guard guard,
+				  void **orig);
 int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
 			 const char *sym, const char *wrap, void **orig);
+int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
+			       const char *sym, const char *wrap,
+			       enum ds_hook_guard guard, void **orig);
 
 /* a replacement whose absence refuses the load unless degrade=1 */
 int ds_hook_install_critical(struct ds_hook *h, const char *sym,
 			     const char *wrap, void **orig);
+int ds_hook_install_critical_guard(struct ds_hook *h, const char *sym,
+				    const char *wrap, enum ds_hook_guard guard,
+				    void **orig);
 int ds_hook_install_slot_critical(struct ds_hook *h, void **slot,
 				  const void *repl, const char *sym,
 				  const char *wrap, void **orig);
+int ds_hook_install_slot_critical_guard(struct ds_hook *h, void **slot,
+					const void *repl, const char *sym,
+					const char *wrap,
+					enum ds_hook_guard guard, void **orig);
 bool ds_hook_critical_ok(void);
 bool ds_hook_degrade_enabled(void);
 
@@ -82,10 +98,23 @@ static inline void *ds_hook_orig(const struct ds_hook *h,
 #define ds_hook_call_orig(h, orig_ptr) \
 	((typeof(orig_ptr))ds_hook_orig((h), (void *const *)&(orig_ptr)))
 
-/* the kprobe route parks the calling task, the replacement clears that here */
-void ds_hook_leave(struct ds_hook *h);
+static inline bool ds_hook_needs_task_guard(const struct ds_hook *h)
+{
+	return h && READ_ONCE(h->route) == DS_HOOK_KPROBE &&
+	       !(h->hook.flags & (HK_HOOK_F_CALLER_GUARD | HK_HOOK_F_NO_GUARD));
+}
 
-/* a caller that starts the call itself marks the guard before entering orig */
+/* the kprobe route parks the calling task, the replacement clears that here */
+static inline void ds_hook_leave(struct ds_hook *h)
+{
+	if (unlikely(ds_hook_needs_task_guard(h)))
+		hk_hook_leave(&h->hook);
+}
+
+/*
+ * returns true only when a new task-guard mark was inserted; pair with
+ * ds_hook_leave() only when it returns true
+ */
 bool ds_hook_enter(struct ds_hook *h);
 
 int ds_hook_remove(struct ds_hook *h);

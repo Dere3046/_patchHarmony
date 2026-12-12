@@ -26,6 +26,7 @@
 #include <linux/sched/signal.h>
 #include <linux/idr.h>
 #include <uapi/linux/wait.h>
+#include "ds_ti.h"
 #include "native_compat.h"
 #include "compat/pid_namespace.h"
 
@@ -65,7 +66,18 @@ static struct kmem_cache *create_pid_cachep(unsigned int level)
 		return kc;
 
 	snprintf(name, sizeof(name), "pid_%u", level + 1);
-	len = sizeof(struct pid) + (level + 1) * sizeof(struct upid);
+	{
+		u32 upid_sz = droid_lkm_layout_type_ok(DROID_LKM_T_UPID) ?
+			droid_lkm_layout_type_size(DROID_LKM_T_UPID) : 0;
+		u32 numbers_off = droid_lkm_layout_ok(DROID_LKM_F_PID_NUMBERS) ?
+			droid_lkm_layout_off(DROID_LKM_F_PID_NUMBERS) : 0;
+
+		if (upid_sz < sizeof(struct upid))
+			upid_sz = sizeof(struct upid);
+		len = sizeof(struct pid) + (level + 1) * upid_sz;
+		if (numbers_off && numbers_off + (level + 1) * upid_sz > len)
+			len = numbers_off + (level + 1) * upid_sz;
+	}
 	mutex_lock(&pid_caches_mutex);
 	/* Name collision forces to do allocation under mutex. */
 	if (!*pkc)
@@ -488,9 +500,9 @@ const struct proc_ns_operations pidns_for_children_operations = {
 
 int droid_native_pidns_init(void)
 {
-	(void)droid_native_pidns_runtime_supported();
+	droid_native_shim_init();
 	pid_ns_cachep = kmem_cache_create("droid_native_pid_namespace",
-					 sizeof(struct pid_namespace), 0,
+					 droid_lkm_pidns_size(), 0,
 					 SLAB_ACCOUNT, NULL);
 	if (!pid_ns_cachep)
 		return -ENOMEM;

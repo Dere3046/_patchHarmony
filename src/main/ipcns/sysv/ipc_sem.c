@@ -2339,13 +2339,12 @@ void droid_lkm_exit_sem_impl(struct task_struct *tsk, struct ipc_namespace *ns)
 {
 	struct sem_undo_list *ulp;
 
-	
-	if (!ns)
-		ns = droid_lkm_ipcns_task_ns(tsk);
-
 	ulp = droid_lkm_task_undo_list(tsk);
 	if (!ulp)
 		return;
+
+	if (!ns)
+		ns = droid_lkm_ipcns_task_ns(tsk);
 	droid_lkm_task_undo_list_set(tsk, NULL);
 
 	if (!refcount_dec_and_test(&ulp->refcnt))

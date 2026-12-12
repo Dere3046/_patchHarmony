@@ -1885,6 +1885,7 @@ out_filesystem:
 	unregister_filesystem(&mqueue_fs_type);
 	droid_lkm_mqueue_shim_retract();
 out_kmem:
+	rcu_barrier();
 	kmem_cache_destroy(mqueue_inode_cachep);
 	return error;
 }
@@ -1893,5 +1894,6 @@ void droid_lkm_mqueue_fs_exit(void)
 {
 	droid_lkm_retire_mq_sysctls(droid_lkm_ipcns_host_ns());
 	unregister_filesystem(&mqueue_fs_type);
+	rcu_barrier();
 	kmem_cache_destroy(mqueue_inode_cachep);
 }

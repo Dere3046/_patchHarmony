@@ -8,6 +8,18 @@
 
 #include <linux/types.h>
 
+/*
+ * Reached indirectly so the entry needs a BTI landing pad on a real device;
+ * preserve PAC return signing when the kernel build enables it.
+ */
+#ifndef DROID_LKM_ENTRY
+#ifdef __ARM_FEATURE_PAC_DEFAULT
+#define DROID_LKM_ENTRY __attribute__((target("branch-protection=pac-ret+bti")))
+#else
+#define DROID_LKM_ENTRY __attribute__((target("branch-protection=bti")))
+#endif
+#endif
+
 enum ds_compat_state {
 	DS_COMPAT_OK = 0,
 	DS_COMPAT_NO_TYPE,	/* the running kernel has no such struct in BTF */
