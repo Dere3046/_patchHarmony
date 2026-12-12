@@ -13,6 +13,10 @@
 #include <linux/proc_ns.h>
 #include <linux/user_namespace.h>
 #include <linux/string.h>
+#include <linux/slab.h>
+#include <linux/refcount.h>
+#include <linux/preempt.h>
+#include <linux/rcupdate.h>
 #include <linux/uaccess.h>
 
 #include "ds_compat.h"
@@ -23,6 +27,9 @@
 #define DS_ANCHOR_NS_WIN	128
 #define DS_ANCHOR_PID_WIN	128
 #define DS_ANCHOR_PIDNS_WIN	256
+#define DS_ANCHOR_SNAP_STEP	64U
+#define DS_ANCHOR_USAGE_MAX	1024U
+#define DS_ANCHOR_INIT_USAGE_MAX	64U
 
 static unsigned int ds_anchor_fault;
 module_param_named(layout_fault, ds_anchor_fault, uint, 0444);
@@ -62,6 +69,20 @@ static bool ds_anchor_set(struct ds_compat_layout *l, const char *type,
 		    !strcmp(l->fields[i].member, member)) {
 			l->fields[i].live = off;
 			l->fields[i].state = DS_COMPAT_VERIFIED;
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool ds_anchor_has(const struct ds_compat_layout *l, const char *type,
+			  const char *member)
+{
+	unsigned int i;
+
+	for (i = 0; i < l->nfields; i++) {
+		if (!strcmp(l->fields[i].type, type) &&
+		    !strcmp(l->fields[i].member, member)) {
 			return true;
 		}
 	}
@@ -169,6 +190,158 @@ static __nocfi noinline pid_t ds_anchor_call_pid_nr(struct task_struct *task,
 						       (void *)ns);
 }
 
+static __nocfi noinline struct pid *ds_anchor_call_find_pid_ns(int nr,
+							       unsigned long ns)
+{
+	unsigned long fn = ds_compat_sym("find_pid_ns");
+
+	if (!fn || !ns) {
+		return NULL;
+	}
+	return ((struct pid *(*)(int, struct pid_namespace *))fn)(nr,
+								   (void *)ns);
+}
+
+static __nocfi noinline struct task_struct *ds_anchor_call_get_pid_task(
+	struct pid *pid, enum pid_type type)
+{
+	unsigned long fn = ds_compat_sym("get_pid_task");
+
+	if (!fn || !pid) {
+		return NULL;
+	}
+	return ((struct task_struct *(*)(struct pid *, enum pid_type))fn)(
+		pid, type);
+}
+
+static u32 ds_anchor_snap_task(u8 *dst, u32 max_len)
+{
+	u32 off = 0;
+
+	while (off + DS_ANCHOR_SNAP_STEP <= max_len) {
+		if (copy_from_kernel_nofault(dst + off,
+					     (const char *)current + off,
+					     DS_ANCHOR_SNAP_STEP)) {
+			break;
+		}
+		off += DS_ANCHOR_SNAP_STEP;
+	}
+	while (off + sizeof(u32) <= max_len) {
+		if (copy_from_kernel_nofault(dst + off,
+					     (const char *)current + off,
+					     sizeof(u32))) {
+			break;
+		}
+		off += sizeof(u32);
+	}
+	return off;
+}
+
+/* find task_struct.usage via two get_pid_task refcount bumps on current */
+static bool ds_anchor_task_usage(unsigned long init_task,
+				 unsigned long init_pid_ns, pid_t cur_pid,
+				 u32 off_flags, u32 *out_off)
+{
+	struct task_struct *t1;
+	struct task_struct *t2;
+	struct pid *self_pid;
+	u8 *buf;
+	u8 *s0;
+	u8 *s1;
+	u8 *s2;
+	u32 len0;
+	u32 len1;
+	u32 len2;
+	u32 min_len;
+	u32 i;
+	u32 best = 0;
+	u32 flags_match = 0;
+	u32 hits = 0;
+	u32 flags_hits = 0;
+	u32 match_off = 0;
+	bool found = false;
+
+	if (!init_task || !init_pid_ns || cur_pid <= 0 || !out_off) {
+		return false;
+	}
+	buf = kmalloc_array(3, DS_ANCHOR_TASK_WIN, GFP_KERNEL);
+	if (!buf) {
+		return false;
+	}
+	s0 = buf;
+	s1 = buf + DS_ANCHOR_TASK_WIN;
+	s2 = buf + 2U * DS_ANCHOR_TASK_WIN;
+
+	preempt_disable();
+	rcu_read_lock();
+	self_pid = ds_anchor_call_find_pid_ns(cur_pid, init_pid_ns);
+	if (!self_pid) {
+		goto out_unlock;
+	}
+	len0 = ds_anchor_snap_task(s0, DS_ANCHOR_TASK_WIN);
+	if (len0 < sizeof(u32)) {
+		goto out_unlock;
+	}
+	t1 = ds_anchor_call_get_pid_task(self_pid, PIDTYPE_PID);
+	if (t1 != current) {
+		goto out_unlock;
+	}
+	len1 = ds_anchor_snap_task(s1, len0);
+	t2 = ds_anchor_call_get_pid_task(self_pid, PIDTYPE_PID);
+	if (t2 != current) {
+		goto out_unlock;
+	}
+	len2 = ds_anchor_snap_task(s2, len1);
+
+	min_len = min(len0, min(len1, len2));
+	for (i = 0; i + sizeof(u32) <= min_len; i += sizeof(u32)) {
+		u32 v0;
+		u32 v1;
+		u32 v2;
+		u32 init_val;
+
+		memcpy(&v0, s0 + i, sizeof(v0));
+		memcpy(&v1, s1 + i, sizeof(v1));
+		memcpy(&v2, s2 + i, sizeof(v2));
+		if (v0 < 1 || v0 >= DS_ANCHOR_USAGE_MAX) {
+			continue;
+		}
+		if (v1 != v0 + 1 || v2 != v1 + 1) {
+			continue;
+		}
+		if (!ds_anchor_rd32(init_task + i, &init_val) ||
+		    init_val < 1 || init_val >= DS_ANCHOR_INIT_USAGE_MAX) {
+			continue;
+		}
+		hits++;
+		best = i;
+		if (off_flags >= sizeof(u32) && i + sizeof(u32) == off_flags) {
+			flags_hits++;
+			flags_match = i;
+		}
+	}
+	if (hits == 1) {
+		match_off = best;
+		found = true;
+	} else if (hits > 1 && flags_hits == 1) {
+		match_off = flags_match;
+		found = true;
+	}
+	if (found) {
+		refcount_t *usage = (refcount_t *)((char *)current + match_off);
+
+		refcount_dec(usage);
+		refcount_dec(usage);
+		*out_off = match_off;
+	}
+
+out_unlock:
+	rcu_read_unlock();
+	preempt_enable();
+	kfree(buf);
+	return found;
+}
+
 static bool ds_anchor_task(struct ds_compat_layout *l, unsigned long init_task,
 			   unsigned long init_nsproxy, unsigned long init_cred,
 			   unsigned long init_struct_pid,
@@ -182,6 +355,7 @@ static bool ds_anchor_task(struct ds_compat_layout *l, unsigned long init_task,
 	char comm[16];
 	u32 off_ns = 0, off_tp = 0, off_sig = 0, off_sighand = 0, off_fs = 0;
 	u32 off_flags = 0;
+	u32 off_usage = 0;
 	bool ok = true;
 
 	if (ds_anchor_fault)
@@ -249,8 +423,19 @@ static bool ds_anchor_task(struct ds_compat_layout *l, unsigned long init_task,
 		ok &= ds_anchor_set(l, "task_struct", "sighand", off_sighand);
 
 	if (ds_anchor_find_u32(init_task, DS_ANCHOR_TASK_WIN,
-			       PF_KTHREAD | PF_IDLE, &off_flags))
+			       PF_KTHREAD | PF_IDLE, &off_flags)) {
 		ok &= ds_anchor_set(l, "task_struct", "flags", off_flags);
+	}
+
+	if (ds_anchor_has(l, "task_struct", "usage")) {
+		if (!ds_anchor_task_usage(init_task, init_pid_ns, args.pid,
+					  off_flags, &off_usage)) {
+			ok = false;
+		} else {
+			ok &= ds_anchor_set(l, "task_struct", "usage",
+					    off_usage);
+		}
+	}
 
 	return ok;
 }

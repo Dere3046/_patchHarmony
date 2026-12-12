@@ -989,6 +989,9 @@ __nocfi noinline void droid_lkm_ipcns_exit(void)
 		kfree(e);
 	}
 
-	if (leaked)
+	rcu_barrier();
+
+	if (leaked) {
 		droid_lkm_warn("%d ipcns leaked on unload\n", leaked);
+	}
 }
