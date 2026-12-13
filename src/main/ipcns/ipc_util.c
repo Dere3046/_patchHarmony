@@ -953,7 +953,7 @@ static int sysvipc_proc_open(struct inode *inode, struct file *file)
 		return -ENOMEM;
 
 	iter->iface = droid_lkm_pde_data(inode);
-	iter->ns    = get_ipc_ns(droid_lkm_ipcns_current());
+	iter->ns = droid_lkm_ipcns_get(droid_lkm_ipcns_current());
 	iter->pid_ns = get_pid_ns(task_active_pid_ns(current));
 
 	return 0;
@@ -963,7 +963,7 @@ static int sysvipc_proc_release(struct inode *inode, struct file *file)
 {
 	struct seq_file *seq = file->private_data;
 	struct ipc_proc_iter *iter = seq->private;
-	put_ipc_ns(iter->ns);
+	droid_lkm_ipcns_put(iter->ns);
 	put_pid_ns(iter->pid_ns);
 	return seq_release_private(inode, file);
 }

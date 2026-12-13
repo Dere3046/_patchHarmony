@@ -80,15 +80,6 @@ __nocfi noinline void free_ipcs(struct ipc_namespace *ns, struct ipc_ids *ids,
 		droid_lkm_ks.free_ipcs(ns, ids, free);
 }
 
-#ifdef CONFIG_IPC_NS
-/* only a kernel with ipc namespaces declares this out of line */
-__nocfi noinline void put_ipc_ns(struct ipc_namespace *ns)
-{
-	if (droid_lkm_ks.put_ipc_ns)
-		droid_lkm_ks.put_ipc_ns(ns);
-}
-#endif
-
 __nocfi noinline pid_t pid_nr_ns(struct pid *pid, struct pid_namespace *ns)
 {
 	if (!droid_lkm_ks.pid_nr_ns)

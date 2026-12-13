@@ -39,12 +39,17 @@
  * ipc namespace in the refcount_t at the top of the struct. one accessor keeps
  * every call site identical on both shapes.
  */
+static inline struct ns_common *ipcns_common(struct ipc_namespace *ns)
+{
+	return droid_lkm_ipcns_field(ns, DROID_LKM_F_IPC_NS_NS);
+}
+
 static inline refcount_t *droid_lkm_ipcns_refcount(struct ipc_namespace *ns)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
-	return &ns->ns.__ns_ref;
+	return &ipcns_common(ns)->__ns_ref;
 #elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
-	return &ns->ns.count;
+	return &ipcns_common(ns)->count;
 #else
 	return &ns->count;
 #endif
@@ -157,7 +162,8 @@ static __nocfi noinline void ds_free_ipc_ns(struct ipc_namespace *ns);
 
 static struct ipc_namespace *to_ipc_ns(struct ns_common *ns)
 {
-	return container_of(ns, struct ipc_namespace, ns);
+	return (struct ipc_namespace *)((char *)ns -
+		droid_lkm_ipcns_off(DROID_LKM_F_IPC_NS_NS));
 }
 
 static void droid_lkm_ipcns_destroy_ids(struct ipc_namespace *ns)
@@ -341,9 +347,7 @@ droid_lkm_ipcns_ops_put_wrap(struct ns_common *ns)
 	struct ipc_namespace *ipc = NULL;
 
 	if (ns && droid_lkm_layout_ok(DROID_LKM_F_IPC_NS_NS))
-		ipc = (struct ipc_namespace *)((char *)ns -
-					       droid_lkm_ipcns_off(
-						       DROID_LKM_F_IPC_NS_NS));
+		ipc = to_ipc_ns(ns);
 
 	ds_hook_call_orig(&droid_lkm_ipcns_ops_put_hook,
 			  droid_lkm_ipcns_ops_put_orig)(ns);
@@ -488,6 +492,12 @@ struct ipc_namespace *droid_lkm_ipcns_get(struct ipc_namespace *ns)
 	return ns;
 }
 
+struct ipc_namespace *droid_lkm_ipcns_get_not_zero(struct ipc_namespace *ns)
+{
+	return ns && refcount_inc_not_zero(droid_lkm_ipcns_refcount(ns)) ?
+		ns : NULL;
+}
+
 __nocfi noinline void droid_lkm_ipcns_put(struct ipc_namespace *ns)
 {
 	struct droid_lkm_ipcns_entry *e = NULL, *iter;
@@ -569,8 +579,7 @@ struct ipc_namespace *droid_lkm_ipcns_task_ns_get(struct task_struct *task)
 		ns = droid_lkm_nsproxy_ipc_ns(nsproxy);
 	if (!ns)
 		ns = droid_lkm_ipcns_host;
-	if (ns && !refcount_inc_not_zero(droid_lkm_ipcns_refcount(ns)))
-		ns = NULL;
+	ns = droid_lkm_ipcns_get_not_zero(ns);
 	task_unlock(task);
 
 	return ns;
@@ -580,7 +589,7 @@ static struct ns_common *droid_lkm_ipcns_get_task(struct task_struct *task)
 {
 	struct ipc_namespace *ns = droid_lkm_ipcns_task_ns_get(task);
 
-	return ns ? &ns->ns : NULL;
+	return ns ? ipcns_common(ns) : NULL;
 }
 
 static void droid_lkm_ipcns_put_common(struct ns_common *ns)
