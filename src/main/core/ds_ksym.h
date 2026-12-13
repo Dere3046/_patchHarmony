@@ -400,6 +400,11 @@ struct workqueue_struct *droid_lkm_alloc_workqueue(const char *name,
 						   unsigned int flags,
 						   int max_active);
 void droid_lkm_flush_workqueue(struct workqueue_struct *wq);
+struct vm_area_struct *droid_lkm_find_vma(struct mm_struct *mm,
+					  unsigned long addr);
+struct vm_area_struct *droid_lkm_find_vma_intersection(struct mm_struct *mm,
+						       unsigned long start,
+						       unsigned long end);
 int droid_lkm_mmap_write_lock_killable(struct mm_struct *mm);
 void droid_lkm_mmap_write_unlock(struct mm_struct *mm);
 

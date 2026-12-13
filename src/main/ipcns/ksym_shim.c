@@ -841,8 +841,8 @@ __nocfi noinline int seq_write(struct seq_file *seq, const void *data,
 	return droid_lkm_ks.seq_write(seq, data, len);
 }
 
-__nocfi noinline struct vm_area_struct *find_vma(struct mm_struct *mm,
-						 unsigned long addr)
+__nocfi noinline struct vm_area_struct *
+droid_lkm_find_vma(struct mm_struct *mm, unsigned long addr)
 {
 	if (!droid_lkm_ks.find_vma) {
 		return NULL;
@@ -850,22 +850,23 @@ __nocfi noinline struct vm_area_struct *find_vma(struct mm_struct *mm,
 	return droid_lkm_ks.find_vma(mm, addr);
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 __nocfi noinline struct vm_area_struct *
-find_vma_intersection(struct mm_struct *mm, unsigned long start,
-		      unsigned long end)
+droid_lkm_find_vma_intersection(struct mm_struct *mm, unsigned long start,
+				unsigned long end)
 {
-	if (!droid_lkm_ks.find_vma_intersection) {
-		struct vm_area_struct *vma = find_vma(mm, start);
+	struct vm_area_struct *vma;
 
-		if (vma && end <= vma->vm_start) {
-			vma = NULL;
-		}
-		return vma;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+	if (droid_lkm_ks.find_vma_intersection) {
+		return droid_lkm_ks.find_vma_intersection(mm, start, end);
 	}
-	return droid_lkm_ks.find_vma_intersection(mm, start, end);
-}
 #endif
+	vma = droid_lkm_find_vma(mm, start);
+	if (vma && end <= vma->vm_start) {
+		vma = NULL;
+	}
+	return vma;
+}
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 __nocfi noinline int compat_vma_mmap_prepare(struct file *file,
@@ -1022,10 +1023,15 @@ __nocfi noinline bool queue_work_on(int cpu, struct workqueue_struct *wq,
 
 static inline bool droid_lkm_tp_active(const struct tracepoint *tp)
 {
+	const struct static_key *key;
+
 	if (!tp) {
 		return false;
 	}
-	return atomic_read(&tp->key.enabled) > 0;
+	/* 6.18 wraps tp->key in static_key_false whose first member is static_key */
+	BUILD_BUG_ON(offsetof(struct static_key_false, key) != 0);
+	key = (const struct static_key *)&tp->key;
+	return atomic_read(&key->enabled) > 0;
 }
 
 __nocfi noinline int droid_lkm_mmap_write_lock_killable(struct mm_struct *mm)
