@@ -30,6 +30,16 @@ enum ds_hook_guard {
 	DS_HOOK_GUARD_CALLER,
 };
 
+#define DS_HOOK_F_ALLOW_PAC		(1U << 0)
+#define DS_HOOK_F_NO_FALLBACK		(1U << 1)
+#define DS_HOOK_F_NOSAFE_ENTRY		(1U << 2)
+#define DS_HOOK_F_NOSAFE_WRITE		(1U << 3)
+#define DS_HOOK_F_NOSAFE_PROBE		(1U << 4)
+#define DS_HOOK_F_NOSAFE		(DS_HOOK_F_NOSAFE_ENTRY | \
+					 DS_HOOK_F_NOSAFE_WRITE | \
+					 DS_HOOK_F_NOSAFE_PROBE | \
+					 DS_HOOK_F_ALLOW_PAC)
+
 struct ds_hook {
 	struct list_head node;
 	const char *name;	/* the target as it was named, for the report */
@@ -54,6 +64,9 @@ int ds_hook_install(struct ds_hook *h, const char *sym, const char *wrap,
 		    void **orig);
 int ds_hook_install_guard(struct ds_hook *h, const char *sym, const char *wrap,
 			  enum ds_hook_guard guard, void **orig);
+int ds_hook_install_guard_flags(struct ds_hook *h, const char *sym,
+				const char *wrap, enum ds_hook_guard guard,
+				u32 flags, void **orig);
 int ds_hook_install_text(struct ds_hook *h, const char *sym, const char *wrap,
 			 void **orig);
 int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
@@ -82,6 +95,7 @@ int ds_hook_install_slot_critical_guard(struct ds_hook *h, void **slot,
 					enum ds_hook_guard guard, void **orig);
 bool ds_hook_critical_ok(void);
 bool ds_hook_degrade_enabled(void);
+bool ds_hook_nosafe_enabled(void);
 
 unsigned long ds_hook_orig_fallback(const struct ds_hook *h);
 

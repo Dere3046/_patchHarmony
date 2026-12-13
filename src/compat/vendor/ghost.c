@@ -25,13 +25,25 @@
 #include "ds_hook.h"
 #include "ghost.h"
 #include "vendor_syms.h"
+#include "hk.h"
 #include "hk_api.h"
+#include "hk_insn.h"
 
 /* 6.18 builds with -Wmissing-prototypes */
 DROID_LKM_ENTRY __nocfi noinline struct task_struct *dlc_ftbv_wrap(pid_t vnr);
+DROID_LKM_ENTRY __nocfi noinline struct task_struct *dlc_ftbv_direct(pid_t vnr);
 
 #define DLC_GHOST_TASK_COMM	"ghost-task-sentinel"
 #define DLC_GHOST_LOG_MAX	3
+#define DLC_VENDOR_PAGE_SLOTS	4
+#define DLC_MIDAS_MAX_SITES	8
+#define DLC_MIDAS_MAX_INSNS	512
+
+struct dlc_midas_site {
+	unsigned long addr;
+	u32 orig_insn;
+	void *near_stub;
+};
 #define DLC_GHOST_SIZE_MAX	(64U * 1024U)
 
 static bool dlc_ghost_enable = true;
@@ -49,9 +61,12 @@ static struct task_struct *dlc_ghost_task;
 static bool dlc_ghost_ready;
 static atomic_t dlc_ghost_hits = ATOMIC_INIT(0);
 
-/* Hot-path Midas fixed page & single-entry MRU for other vendor callers (16 bytes total) */
+/* Hot-path Midas fixed page & 4-entry page ring for multi-page/other callers */
 static unsigned long dlc_midas_page;
-static unsigned long dlc_other_mru_page;
+static unsigned long dlc_vendor_pages[DLC_VENDOR_PAGE_SLOTS];
+static atomic_t dlc_vendor_page_idx = ATOMIC_INIT(0);
+static struct dlc_midas_site dlc_midas_sites[DLC_MIDAS_MAX_SITES];
+static unsigned int dlc_midas_site_cnt;
 
 static bool dlc_ghost_match_module(const char *name)
 {
@@ -70,18 +85,23 @@ static __nocfi inline bool dlc_ghost_is_vendor(unsigned long ret_ip)
 	unsigned long page = ret_ip & PAGE_MASK;
 	struct module *mod;
 	bool match = false;
-	bool is_midas = false;
+	unsigned int i;
 
-	if (unlikely(!page))
+	if (unlikely(!page)) {
 		return false;
+	}
 
-	/* Fast path 1: midas dedicated page (100% hit in interrupt, zero thrashing) */
-	if (likely(page == READ_ONCE(dlc_midas_page)))
+	/* Fast path 1: midas primary page */
+	if (likely(page == READ_ONCE(dlc_midas_page))) {
 		return true;
+	}
 
-	/* Fast path 2: MRU page for other burst vendor callers */
-	if (page == READ_ONCE(dlc_other_mru_page))
-		return true;
+	/* Fast path 2: cached vendor module pages */
+	for (i = 0; i < DLC_VENDOR_PAGE_SLOTS; i++) {
+		if (page == READ_ONCE(dlc_vendor_pages[i])) {
+			return true;
+		}
+	}
 
 	/* Slow path: parse kernel module tree */
 	if (dlc_module_address) {
@@ -89,53 +109,55 @@ static __nocfi inline bool dlc_ghost_is_vendor(unsigned long ret_ip)
 		mod = dlc_module_address(ret_ip);
 		if (mod) {
 			match = dlc_ghost_match_module(mod->name);
-			if (match)
-				is_midas = strcmp(mod->name, "oplus_bsp_midas") == 0;
 		}
 		preempt_enable();
 
 		if (match) {
-			/*
-			 * Cross-device fallback:
-			 * Bind to dlc_midas_page if not yet set or module is oplus_bsp_midas;
-			 * otherwise store in the general MRU slot.
-			 */
-			if (!READ_ONCE(dlc_midas_page) || is_midas)
+			if (!READ_ONCE(dlc_midas_page)) {
 				WRITE_ONCE(dlc_midas_page, page);
-			else
-				WRITE_ONCE(dlc_other_mru_page, page);
+			} else {
+				unsigned int idx;
+
+				idx = (unsigned int)atomic_inc_return(
+					&dlc_vendor_page_idx) %
+				      DLC_VENDOR_PAGE_SLOTS;
+				WRITE_ONCE(dlc_vendor_pages[idx], page);
+			}
 			return true;
 		}
 	}
 	return false;
 }
 
-// _RET_IP_ must be read before calling orig
-DROID_LKM_ENTRY __nocfi noinline struct task_struct *dlc_ftbv_wrap(pid_t vnr)
+static __nocfi noinline struct task_struct *
+dlc_ftbv_handle(pid_t vnr, unsigned long ret_ip)
 {
-	unsigned long ret_ip = (unsigned long)_RET_IP_;
 	typeof(&find_task_by_vpid) orig;
 	struct task_struct *task = NULL;
 	struct task_struct *ghost;
 	bool is_vendor = false;
 
 	orig = ds_hook_call_orig(&dlc_ftbv_hook, dlc_ftbv_orig);
-	if (likely(orig))
+	if (likely(orig)) {
 		task = orig(vnr);
+	}
 
 	/* Always clean up hook guard state, even in the race-window where orig is NULL */
 	ds_hook_leave(&dlc_ftbv_hook);
 
-	if (likely(task))
+	if (likely(task)) {
 		return task;
+	}
 
 	/* If ghost fixups are disabled or task_struct template is not ready */
-	if (!READ_ONCE(dlc_ghost_ready))
+	if (!READ_ONCE(dlc_ghost_ready)) {
 		return task;
+	}
 	smp_rmb();
 	ghost = READ_ONCE(dlc_ghost_task);
-	if (!ghost)
+	if (!ghost) {
 		return NULL;
+	}
 
 	/*
 	 * Guard 1 (Container isolation / prevent Namespace Escape):
@@ -144,8 +166,9 @@ DROID_LKM_ENTRY __nocfi noinline struct task_struct *dlc_ftbv_wrap(pid_t vnr)
 	 * maintain standard isolation and receive native NULL.
 	 */
 	is_vendor = dlc_ghost_is_vendor(ret_ip);
-	if (!is_vendor)
+	if (!is_vendor) {
 		return task;
+	}
 
 	/*
 	 * Guard 2 (Root cause self-healing for vendor PID mismatches):
@@ -155,12 +178,15 @@ DROID_LKM_ENTRY __nocfi noinline struct task_struct *dlc_ftbv_wrap(pid_t vnr)
 	 */
 	if (dlc_vendor_syms.find_task_by_pid_ns && dlc_vendor_syms.init_pid_ns) {
 		struct pid_namespace *ns = task_active_pid_ns(current);
+
 		if (ns && ns != dlc_vendor_syms.init_pid_ns) {
 			rcu_read_lock();
-			task = dlc_vendor_syms.find_task_by_pid_ns(vnr, dlc_vendor_syms.init_pid_ns);
+			task = dlc_vendor_syms.find_task_by_pid_ns(
+				vnr, dlc_vendor_syms.init_pid_ns);
 			rcu_read_unlock();
-			if (task)
+			if (task) {
 				return task;
+			}
 		}
 	}
 
@@ -170,11 +196,23 @@ DROID_LKM_ENTRY __nocfi noinline struct task_struct *dlc_ftbv_wrap(pid_t vnr)
 	 * sentinel to avert vendor driver null dereference panic.
 	 */
 	if (atomic_read(&dlc_ghost_hits) < DLC_GHOST_LOG_MAX &&
-	    atomic_inc_return(&dlc_ghost_hits) <= DLC_GHOST_LOG_MAX)
+	    atomic_inc_return(&dlc_ghost_hits) <= DLC_GHOST_LOG_MAX) {
 		pr_info("[I] [droid_lkm_vendor] ghost: pid=%d caller=%pS -> %s (orig=%s)\n",
 			(int)vnr, (void *)ret_ip, DLC_GHOST_TASK_COMM,
 			orig ? "miss" : "race-guard");
+	}
 	return ghost;
+}
+
+// _RET_IP_ must be read before calling orig
+DROID_LKM_ENTRY __nocfi noinline struct task_struct *dlc_ftbv_wrap(pid_t vnr)
+{
+	return dlc_ftbv_handle(vnr, (unsigned long)_RET_IP_);
+}
+
+DROID_LKM_ENTRY __nocfi noinline struct task_struct *dlc_ftbv_direct(pid_t vnr)
+{
+	return dlc_ftbv_handle(vnr, (unsigned long)_RET_IP_);
 }
 
 enum {
@@ -390,8 +428,183 @@ static void dlc_ghost_prewarm(void)
 	}
 }
 
+static unsigned long dlc_ghost_plt_target(unsigned long stub)
+{
+	u32 insn[4] = { 0 };
+	unsigned int i;
+	u64 imm64 = 0;
+
+	for (i = 0; i < ARRAY_SIZE(insn); i++) {
+		if (copy_from_kernel_nofault(&insn[i],
+					     (const void *)(stub + i * 4),
+					     sizeof(insn[i]))) {
+			return 0;
+		}
+	}
+	/* direct branch B */
+	if (hk_insn_is_b(insn[0])) {
+		return (unsigned long)((s64)stub + hk_insn_decode_imm26(insn[0]));
+	}
+	/* ADRP X16, imm; ADD X16, X16, #imm12; BR X16 */
+	if ((insn[0] & 0x9F00001Fu) == 0x90000010u &&
+	    (insn[1] & 0xFFC003FFu) == 0x91000210u &&
+	    insn[2] == HK_INSN_BR_X16) {
+		s64 immhi = (s32)((insn[0] >> 5) & 0x7FFFF);
+		s64 immlo = (insn[0] >> 29) & 0x3;
+		s64 page_off;
+		u64 base;
+		u32 add_imm = (insn[1] >> 10) & 0xFFF;
+
+		if (immhi & 0x40000) {
+			immhi |= ~0x7FFFFLL;
+		}
+		page_off = ((immhi << 2) | immlo) << 12;
+		base = (u64)(((s64)stub & ~0xFFFLL) + page_off);
+		return (unsigned long)(base + add_imm);
+	}
+	/* MOVZ X16, imm0; MOVK X16, imm16, lsl 16; MOVK X16, imm32, lsl 32; BR X16 */
+	if ((insn[0] & 0xFFE0001Fu) == 0xD2800010u &&
+	    (insn[1] & 0xFFE0001Fu) == 0xF2A00010u &&
+	    (insn[2] & 0xFFE0001Fu) == 0xF2C00010u &&
+	    insn[3] == HK_INSN_BR_X16) {
+		imm64 = 0xFFFF000000000000ULL;
+		imm64 |= (u64)((insn[0] >> 5) & 0xFFFFu);
+		imm64 |= (u64)((insn[1] >> 5) & 0xFFFFu) << 16;
+		imm64 |= (u64)((insn[2] >> 5) & 0xFFFFu) << 32;
+		return (unsigned long)imm64;
+	}
+	return 0;
+}
+
+static int dlc_ghost_patch_site(unsigned long site, u32 orig_insn, bool is_bl)
+{
+	unsigned long dst = (unsigned long)dlc_ftbv_direct;
+	s64 diff = (s64)dst - (s64)site;
+	void *near_stub = NULL;
+	u32 new_insn;
+	int ret;
+
+	if (dlc_midas_site_cnt >= DLC_MIDAS_MAX_SITES) {
+		return -ENOSPC;
+	}
+	if (diff < HK_INSN_B_DISP_MIN || diff > HK_INSN_B_DISP_MAX) {
+		u32 stub[4] = {
+			0x58000050u,			/* ldr x16, #8 */
+			HK_INSN_BR_X16,			/* br x16 */
+			(u32)(dst & 0xFFFFFFFFu),
+			(u32)(dst >> 32),
+		};
+
+		near_stub = hk_exec_alloc_near(sizeof(stub), site);
+		if (!near_stub) {
+			return -ENOMEM;
+		}
+		ret = hk_write_kernel(near_stub, stub, sizeof(stub));
+		if (ret) {
+			hk_exec_free(near_stub, sizeof(stub));
+			return ret;
+		}
+		diff = (s64)(unsigned long)near_stub - (s64)site;
+		if (diff < HK_INSN_B_DISP_MIN || diff > HK_INSN_B_DISP_MAX) {
+			hk_exec_free(near_stub, sizeof(stub));
+			return -ERANGE;
+		}
+	}
+	new_insn = (is_bl ? HK_INSN_BL_VAL : HK_INSN_B_VAL) |
+		   (((u32)(diff >> 2)) & HK_INSN_B_IMM_MASK);
+	ret = hk_write_kernel((void *)site, &new_insn, sizeof(new_insn));
+	if (ret) {
+		if (near_stub) {
+			hk_exec_free(near_stub, 16);
+		}
+		return ret;
+	}
+	dlc_midas_sites[dlc_midas_site_cnt].addr = site;
+	dlc_midas_sites[dlc_midas_site_cnt].orig_insn = orig_insn;
+	dlc_midas_sites[dlc_midas_site_cnt].near_stub = near_stub;
+	dlc_midas_site_cnt++;
+	return 0;
+}
+
+static void dlc_ghost_patch_midas(unsigned long ftbv_addr,
+				  unsigned long ftbv_jt)
+{
+	static const char *const midas_syms[] = {
+		"update_or_create_entry_locked",
+		"update_entry_locked",
+		"midas_record_task_times",
+	};
+	unsigned int s;
+
+	for (s = 0; s < ARRAY_SIZE(midas_syms); s++) {
+		unsigned long fn = ds_compat_sym(midas_syms[s]);
+		bool ret_seen = false;
+		unsigned int i;
+
+		if (!fn) {
+			continue;
+		}
+		for (i = 0; i < DLC_MIDAS_MAX_INSNS; i++) {
+			unsigned long pc = fn + (unsigned long)i * 4;
+			unsigned long target;
+			unsigned long plt_dst;
+			u32 insn = 0;
+
+			if (copy_from_kernel_nofault(&insn, (const void *)pc,
+						     sizeof(insn))) {
+				break;
+			}
+			if (i > 0 && ret_seen && hk_insn_is_stp_fp_lr(insn)) {
+				break;
+			}
+			if (hk_insn_is_ret(insn)) {
+				ret_seen = true;
+			}
+			if (!hk_insn_is_bl(insn) && !hk_insn_is_b(insn)) {
+				continue;
+			}
+			target = (unsigned long)((s64)pc +
+						 hk_insn_decode_imm26(insn));
+			plt_dst = dlc_ghost_plt_target(target);
+			if (target != ftbv_addr &&
+			    (!ftbv_jt || target != ftbv_jt) &&
+			    plt_dst != ftbv_addr &&
+			    (!ftbv_jt || plt_dst != ftbv_jt)) {
+				continue;
+			}
+			if (!dlc_ghost_patch_site(pc, insn,
+						  hk_insn_is_bl(insn))) {
+				pr_info("[I] [droid_lkm_vendor] ghost: patched %s+0x%x direct call\n",
+					midas_syms[s], i * 4);
+			}
+		}
+	}
+}
+
+static void dlc_ghost_unpatch_midas(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < dlc_midas_site_cnt; i++) {
+		struct dlc_midas_site *st = &dlc_midas_sites[i];
+
+		(void)hk_write_kernel((void *)st->addr, &st->orig_insn,
+				      sizeof(st->orig_insn));
+	}
+	if (dlc_midas_site_cnt) {
+		synchronize_rcu();
+		for (i = 0; i < dlc_midas_site_cnt; i++) {
+			if (dlc_midas_sites[i].near_stub) {
+				hk_exec_free(dlc_midas_sites[i].near_stub, 16);
+			}
+		}
+		dlc_midas_site_cnt = 0;
+	}
+}
+
 void dlc_ghost_exit(void)
 {
+	dlc_ghost_unpatch_midas();
 	if (dlc_ftbv_hook.live && ds_hook_remove(&dlc_ftbv_hook)) {
 		pr_warn("[W] [droid_lkm_vendor] ghost: hook removal failed, retaining sentinel\n");
 		return;
@@ -402,10 +615,13 @@ void dlc_ghost_exit(void)
 int dlc_ghost_init(void)
 {
 	struct hk_inspect_info info = HK_INSPECT_INIT;
+	unsigned long ftbv_addr;
+	unsigned long ftbv_jt;
 	int ret;
 
-	if (!dlc_ghost_enable)
+	if (!dlc_ghost_enable) {
 		return 0;
+	}
 
 	ret = dlc_ghost_build();
 	if (ret) {
@@ -429,25 +645,39 @@ int dlc_ghost_init(void)
 	 * the kprobe route for that shape
 	 */
 	if (!hk_inspect("find_task_by_vpid", 0, HK_INSPECT_F_INLINE, &info) &&
-	    info.addr && info.inline_state != HK_INLINE_PLAIN) {
+	    info.addr && info.inline_state != HK_INLINE_PLAIN &&
+	    info.inline_state != HK_INLINE_BRANCHED &&
+	    !ds_hook_nosafe_enabled()) {
 		pr_warn("[W] [droid_lkm_vendor] ghost: find_task_by_vpid entry state %d (%s) target 0x%lx, trying the kprobe route\n",
 			info.inline_state,
 			info.inline_reason ? info.inline_reason : "?",
 			info.target);
 		ret = ds_hook_install_kprobe_guard(&dlc_ftbv_hook,
-						   "find_task_by_vpid", "dlc_ftbv_wrap",
+						   "find_task_by_vpid",
+						   "dlc_ftbv_wrap",
 						   DS_HOOK_GUARD_CALLER,
 						   (void **)&dlc_ftbv_orig);
 	} else {
-		ret = ds_hook_install_guard(&dlc_ftbv_hook, "find_task_by_vpid",
-					    "dlc_ftbv_wrap", DS_HOOK_GUARD_CALLER,
-					    (void **)&dlc_ftbv_orig);
+		ret = ds_hook_install_guard_flags(&dlc_ftbv_hook,
+						  "find_task_by_vpid",
+						  "dlc_ftbv_wrap",
+						  DS_HOOK_GUARD_CALLER,
+						  DS_HOOK_F_ALLOW_PAC,
+						  (void **)&dlc_ftbv_orig);
 	}
 	if (ret) {
 		pr_err("[E] [droid_lkm_vendor] ghost: hook find_task_by_vpid failed %d\n", ret);
 		goto err_free_task;
 	}
-	pr_info("[I] [droid_lkm_vendor] ghost: find_task_by_vpid hooked, match=%s\n",
+	if (dlc_ftbv_hook.route != DS_HOOK_TEXT) {
+		ftbv_addr = ds_compat_sym("find_task_by_vpid");
+		ftbv_jt = ds_compat_sym("find_task_by_vpid.cfi_jt");
+		if (ftbv_addr) {
+			dlc_ghost_patch_midas(ftbv_addr, ftbv_jt);
+		}
+	}
+	pr_info("[I] [droid_lkm_vendor] ghost: find_task_by_vpid hooked on %s, match=%s\n",
+		ds_hook_route_name(dlc_ftbv_hook.route),
 		dlc_ghost_match ? dlc_ghost_match : "");
 	return 0;
 
