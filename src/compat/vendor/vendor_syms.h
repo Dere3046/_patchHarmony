@@ -18,6 +18,7 @@ struct dlc_vendor_syms {
 	void *ddl_update;
 	struct task_struct *(*find_task_by_pid_ns)(pid_t nr, struct pid_namespace *ns);
 	struct pid_namespace *init_pid_ns;
+	struct pid_namespace *(*task_active_pid_ns)(struct task_struct *tsk);
 };
 
 extern struct dlc_vendor_syms dlc_vendor_syms;

@@ -161,11 +161,12 @@ static int droid_lkm_host_pid_install(struct nsset *nsset, struct ns_common *ns)
 	 * child of it, so a task that sits in a fake level L namespace must not
 	 * be able to setns back onto the level 0 host entry
 	 */
-	if (droid_lkm_pidns_level(active) > 0 || active != &init_pid_ns)
+	if (droid_lkm_pidns_level(active) > 0 ||
+	    active != droid_lkm_ks.init_pid_ns)
 		return -EINVAL;
 
 	droid_lkm_nsproxy_set_pid_ns_for_children(nsset->nsproxy,
-						  &init_pid_ns);
+						  droid_lkm_ks.init_pid_ns);
 	return 0;
 }
 

@@ -156,7 +156,7 @@ static struct droid_lkm_pidns_entry *droid_lkm_pidns_entry_of(struct pid_namespa
 {
 	struct droid_lkm_pidns_entry *e;
 
-	if (!ns || ns == &init_pid_ns)
+	if (!ns || ns == droid_lkm_ks.init_pid_ns)
 		return NULL;
 
 	list_for_each_entry(e, &droid_lkm_pidns_list, node) {
@@ -171,7 +171,8 @@ bool droid_lkm_pidns_is_ours(struct pid_namespace *ns)
 	unsigned long flags;
 	bool found;
 
-	if (!ns || ns == &init_pid_ns || !atomic_read(&droid_lkm_pidns_count))
+	if (!ns || ns == droid_lkm_ks.init_pid_ns ||
+	    !atomic_read(&droid_lkm_pidns_count))
 		return false;
 
 	if (!droid_lkm_pid_use_native)
@@ -192,7 +193,7 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 	int err;
 
 	if (!parent)
-		parent = &init_pid_ns;
+		parent = droid_lkm_ks.init_pid_ns;
 
 #ifdef DROID_LKM_NATIVE_PID
 	if (droid_lkm_pid_use_native) {
@@ -288,7 +289,7 @@ struct pid_namespace *droid_lkm_pidns_create_for_current(void)
 		parent = droid_lkm_nsproxy_pid_ns_for_children(
 				droid_lkm_task_nsproxy(current));
 	if (!droid_lkm_pidns_is_ours(parent))
-		parent = &init_pid_ns;
+		parent = droid_lkm_ks.init_pid_ns;
 
 	return droid_lkm_pidns_create(parent);
 }
@@ -299,7 +300,7 @@ struct pid_namespace *droid_lkm_pidns_get(struct pid_namespace *ns)
 	if (droid_lkm_pid_use_native)
 		return droid_native_get_pid_ns(ns);
 #endif
-	if (ns && ns != &init_pid_ns)
+	if (ns && ns != droid_lkm_ks.init_pid_ns)
 		refcount_inc(droid_lkm_pidns_refcount(ns));
 	return ns;
 }
@@ -309,7 +310,7 @@ void droid_lkm_pidns_untrack(struct pid_namespace *ns)
 	struct droid_lkm_pidns_entry *e;
 	unsigned long flags;
 
-	if (!ns || ns == &init_pid_ns)
+	if (!ns || ns == droid_lkm_ks.init_pid_ns)
 		return;
 
 	spin_lock_irqsave(&droid_lkm_pidns_lock, flags);
@@ -333,7 +334,7 @@ void droid_lkm_pidns_put(struct pid_namespace *ns)
 	if (droid_lkm_pid_use_native) {
 		refcount_t *ref;
 
-		if (!ns || ns == &init_pid_ns)
+		if (!ns || ns == droid_lkm_ks.init_pid_ns)
 			return;
 		ref = droid_lkm_pidns_refcount(ns);
 		if (refcount_dec_not_one(ref))
@@ -356,7 +357,8 @@ void droid_lkm_pidns_put(struct pid_namespace *ns)
 		return;
 	}
 #endif
-	if (ns && ns != &init_pid_ns && !refcount_dec_not_one(droid_lkm_pidns_refcount(ns)))
+	if (ns && ns != droid_lkm_ks.init_pid_ns &&
+	    !refcount_dec_not_one(droid_lkm_pidns_refcount(ns)))
 		droid_lkm_dbg("pidns %p refcount one not dropped\n", ns);
 }
 
@@ -496,7 +498,7 @@ static bool droid_lkm_task_reset_ns_ref(struct task_struct *t)
 			droid_lkm_pidns_put(
 				droid_lkm_nsproxy_pid_ns_for_children(nsp));
 			droid_lkm_nsproxy_set_pid_ns_for_children(
-				nsp, &init_pid_ns);
+				nsp, droid_lkm_ks.init_pid_ns);
 		}
 		if (!droid_lkm_ipcns_is_kernel_owned() &&
 		    droid_lkm_ipcns_is_ours(droid_lkm_nsproxy_ipc_ns(nsp)))

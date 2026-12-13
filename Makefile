@@ -195,6 +195,8 @@ endif
 ifneq ($(DROID_LKM_LAYOUT_TEST_BUILD_SHIFT),)
 ccflags-y += -DDROID_LKM_LAYOUT_TEST_BUILD_SHIFT=$(DROID_LKM_LAYOUT_TEST_BUILD_SHIFT)
 endif
+# HooKern linear mapping branch: compute phys via resolved memstart_addr instead of __pa()
+# ccflags-y += -DHK_NO_PA
 ccflags-y += -DCONFIG_KERNSC_PATCH -DCONFIG_KERNSC_DISCOVER
 
 .PHONY: all clean module

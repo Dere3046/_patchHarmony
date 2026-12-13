@@ -28,6 +28,31 @@ static const struct ds_compat_sym droid_lkm_syms[] = {
 #define DROID_LKM_SYM_ENTRY(field, name) { name, (void **)&droid_lkm_ks.field },
 	DROID_LKM_SYM_LIST(DROID_LKM_SYM_ENTRY)
 #undef DROID_LKM_SYM_ENTRY
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+	{ "inode_set_ctime_current", (void **)&droid_lkm_ks.inode_set_ctime_current },
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
+	{ "PDE_DATA", (void **)&droid_lkm_ks.PDE_DATA },
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+	{ "find_vma_intersection", (void **)&droid_lkm_ks.find_vma_intersection },
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	{ "compat_vma_mmap_prepare", (void **)&droid_lkm_ks.compat_vma_mmap_prepare },
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+	{ "fdget", (void **)&droid_lkm_ks.fdget_fn },
+#else
+	{ "__fdget", (void **)&droid_lkm_ks.__fdget_fn },
+#endif
+#ifdef CONFIG_TRACING
+	{ "__tracepoint_mmap_lock_start_locking", (void **)&droid_lkm_ks.tp_mmap_lock_start },
+	{ "__tracepoint_mmap_lock_acquire_returned", (void **)&droid_lkm_ks.tp_mmap_lock_ret },
+	{ "__tracepoint_mmap_lock_released", (void **)&droid_lkm_ks.tp_mmap_lock_rel },
+	{ "__mmap_lock_do_trace_start_locking", (void **)&droid_lkm_ks.mmap_lock_do_trace_start },
+	{ "__mmap_lock_do_trace_acquire_returned", (void **)&droid_lkm_ks.mmap_lock_do_trace_ret },
+	{ "__mmap_lock_do_trace_released", (void **)&droid_lkm_ks.mmap_lock_do_trace_rel },
+#endif
 	{ "sysctl_overcommit_memory", (void **)&droid_lkm_ks_sysctl_overcommit_memory },
 	{ "tasklist_lock", (void **)&droid_lkm_ks_tasklist_lock },
 	{ "ipcns_operations", (void **)&droid_lkm_ks_ipcns_operations },
@@ -55,6 +80,33 @@ __nocfi noinline int droid_lkm_ksym_init(void)
 {
 	ds_compat_bind(droid_lkm_syms, ARRAY_SIZE(droid_lkm_syms));
 
+	/* resolve symbols whose kernel names drifted across GKI releases */
+	droid_lkm_ks.seq_puts_fn =
+		(typeof(droid_lkm_ks.seq_puts_fn))ds_compat_sym("__seq_puts");
+	if (!droid_lkm_ks.seq_puts_fn) {
+		droid_lkm_ks.seq_puts_fn =
+			(typeof(droid_lkm_ks.seq_puts_fn))ds_compat_sym("seq_puts");
+	}
+	droid_lkm_ks.alloc_wq =
+		(typeof(droid_lkm_ks.alloc_wq))ds_compat_sym("alloc_workqueue_noprof");
+	if (!droid_lkm_ks.alloc_wq) {
+		droid_lkm_ks.alloc_wq =
+			(typeof(droid_lkm_ks.alloc_wq))ds_compat_sym("alloc_workqueue");
+	}
+	droid_lkm_ks.flush_wq =
+		(typeof(droid_lkm_ks.flush_wq))ds_compat_sym("__flush_workqueue");
+	if (!droid_lkm_ks.flush_wq) {
+		droid_lkm_ks.flush_wq =
+			(typeof(droid_lkm_ks.flush_wq))ds_compat_sym("flush_workqueue");
+	}
+
+	if (droid_lkm_ks.overflowgid_addr) {
+		overflowgid = READ_ONCE(*droid_lkm_ks.overflowgid_addr);
+	}
+	if (droid_lkm_ks.overflowuid_addr) {
+		overflowuid = READ_ONCE(*droid_lkm_ks.overflowuid_addr);
+	}
+
 	if (droid_lkm_verbose) {
 		unsigned long raw_text = kallrecon_klp("_text");
 
@@ -67,7 +119,7 @@ __nocfi noinline int droid_lkm_ksym_init(void)
 
 	if (!droid_lkm_ks.proc_alloc_inum || !droid_lkm_ks.proc_free_inum ||
 	    !droid_lkm_ks.disable_pid_allocation || !droid_lkm_ks.group_send_sig_info ||
-	    !droid_lkm_ks.kernel_wait4) {
+	    !droid_lkm_ks.kernel_wait4 || !droid_lkm_ks.init_pid_ns) {
 		droid_lkm_err("required thunks unresolved\n");
 		return -ENODATA;
 	}

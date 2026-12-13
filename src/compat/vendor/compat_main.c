@@ -23,6 +23,7 @@ static unsigned long __nocfi dlc_hk_resolve(const char *name)
 
 static const struct hk_env dlc_hk_env = {
 	.size = sizeof(dlc_hk_env),
+	.flags = HK_ENV_F_LM_DIRECT,
 	.resolve = dlc_hk_resolve,
 	.write = hk_write_kernel,
 };

@@ -22,7 +22,13 @@ struct vma_iterator;
 #include <linux/percpu_counter.h>
 #include <linux/mm.h>
 #include <linux/fs.h>
+#include <linux/file.h>
 #include <linux/uidgid.h>
+#include <linux/highuid.h>
+#include <linux/ktime.h>
+#include <linux/rcupdate.h>
+#include <linux/seq_file.h>
+#include <linux/lockref.h>
 
 struct nsproxy;
 struct task_struct;
@@ -53,6 +59,14 @@ struct rw_semaphore;
 struct kprobe;
 struct proc_ns_operations;
 struct ucounts;
+struct proc_dir_entry;
+struct proc_ops;
+struct file_system_type;
+struct workqueue_struct;
+struct work_struct;
+struct rb_node;
+struct tracepoint;
+struct vm_area_struct;
 
 struct droid_lkm_ksym {
 
@@ -246,6 +260,122 @@ struct droid_lkm_ksym {
 	/* protected on 6.18 instead of trimmed, and it answers the stamp it set */
 	struct timespec64 (*simple_inode_init_ts)(struct inode *inode);
 	int *overflowgid_addr;
+	int *overflowuid_addr;
+	const struct file_operations *simple_dir_operations;
+
+	/* VFS, procfs, seq_file, pid, mm, fd, time, rcu and workqueue helpers */
+	int (*register_filesystem)(struct file_system_type *fs);
+	int (*unregister_filesystem)(struct file_system_type *fs);
+	void (*kern_unmount)(struct vfsmount *mnt);
+	struct inode *(*new_inode)(struct super_block *sb);
+	void (*iput)(struct inode *inode);
+	struct dentry *(*d_make_root)(struct inode *root_inode);
+	void (*d_add)(struct dentry *entry, struct inode *inode);
+	void (*dput)(struct dentry *dentry);
+	void (*kill_anon_super)(struct super_block *sb);
+	void (*lockref_get)(struct lockref *lockref);
+	unsigned int (*full_name_hash)(const void *salt, const char *name,
+				       unsigned int len);
+	int (*current_umask)(void);
+	struct timespec64 (*current_time)(struct inode *inode);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+	struct timespec64 (*inode_set_ctime_current)(struct inode *inode);
+#endif
+	loff_t (*default_llseek)(struct file *file, loff_t offset, int whence);
+	loff_t (*noop_llseek)(struct file *file, loff_t offset, int whence);
+	ssize_t (*simple_read_from_buffer)(void __user *to, size_t count,
+					   loff_t *ppos, const void *from,
+					   size_t available);
+
+	int (*send_sig)(int sig, struct task_struct *p, int priv);
+	struct task_struct *(*get_pid_task)(struct pid *pid, enum pid_type type);
+	struct task_struct *(*pid_task)(struct pid *pid, enum pid_type type);
+	void (*put_pid)(struct pid *pid);
+	void (*__put_task_struct)(struct task_struct *t);
+	void (*__put_task_struct_rcu_cb)(struct rcu_head *rhp);
+	struct pid_namespace *(*task_active_pid_ns)(struct task_struct *tsk);
+	pid_t (*__task_pid_nr_ns)(struct task_struct *task, enum pid_type type,
+				  struct pid_namespace *ns);
+
+	struct proc_dir_entry *(*proc_create)(const char *name, umode_t mode,
+					      struct proc_dir_entry *parent,
+					      const struct proc_ops *proc_ops);
+	struct proc_dir_entry *(*proc_create_data)(const char *name,
+						   umode_t mode,
+						   struct proc_dir_entry *parent,
+						   const struct proc_ops *proc_ops,
+						   void *data);
+	struct proc_dir_entry *(*proc_mkdir)(const char *name,
+					     struct proc_dir_entry *parent);
+	void (*proc_remove)(struct proc_dir_entry *de);
+	void (*remove_proc_entry)(const char *name,
+				  struct proc_dir_entry *parent);
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
+	void *(*PDE_DATA)(const struct inode *inode);
+#endif
+	int (*proc_dointvec)(DROID_LKM_CTL_TABLE *table, int write,
+			     void *buffer, size_t *lenp, loff_t *ppos);
+
+	int (*single_open)(struct file *file,
+			   int (*show)(struct seq_file *, void *), void *data);
+	int (*single_release)(struct inode *inode, struct file *file);
+	void *(*__seq_open_private)(struct file *file,
+				    const struct seq_operations *op, int psize);
+	int (*seq_release_private)(struct inode *inode, struct file *file);
+	ssize_t (*seq_read)(struct file *file, char __user *buf, size_t size,
+			    loff_t *ppos);
+	loff_t (*seq_lseek)(struct file *file, loff_t offset, int whence);
+	void (*seq_vprintf)(struct seq_file *m, const char *f, va_list args);
+	void (*seq_puts_fn)(struct seq_file *m, const char *s);
+	int (*seq_write)(struct seq_file *seq, const void *data, size_t len);
+
+	struct vm_area_struct *(*find_vma)(struct mm_struct *mm,
+					   unsigned long addr);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+	struct vm_area_struct *(*find_vma_intersection)(struct mm_struct *mm,
+							unsigned long start,
+							unsigned long end);
+#endif
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+	int (*compat_vma_mmap_prepare)(struct file *file,
+				       struct vm_area_struct *vma);
+#endif
+	int (*get_unused_fd_flags)(unsigned int flags);
+	void (*put_unused_fd)(unsigned int fd);
+	void (*fd_install)(unsigned int fd, struct file *file);
+	struct file *(*fget)(unsigned int fd);
+	void (*fput)(struct file *file);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+	struct fd (*fdget_fn)(unsigned int fd);
+#else
+	unsigned long (*__fdget_fn)(unsigned int fd);
+#endif
+
+	struct rb_node *(*rb_prev)(const struct rb_node *node);
+	ktime_t (*ktime_add_safe)(const ktime_t lhs, const ktime_t rhs);
+	time64_t (*ktime_get_real_seconds)(void);
+	void (*rcu_barrier)(void);
+	void (*call_rcu)(struct rcu_head *head, rcu_callback_t func);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+	void (*kvfree_call_rcu)(struct rcu_head *head, void *ptr);
+#else
+	void (*kvfree_call_rcu)(struct rcu_head *head, rcu_callback_t func);
+#endif
+	struct workqueue_struct *(*alloc_wq)(const char *fmt, unsigned int flags,
+					     int max_active, ...);
+	void (*flush_wq)(struct workqueue_struct *wq);
+	void (*destroy_workqueue)(struct workqueue_struct *wq);
+	bool (*queue_work_on)(int cpu, struct workqueue_struct *wq,
+			      struct work_struct *work);
+
+	/* mmap_lock tracepoints and trace helpers */
+	struct tracepoint *tp_mmap_lock_start;
+	struct tracepoint *tp_mmap_lock_ret;
+	struct tracepoint *tp_mmap_lock_rel;
+	void (*mmap_lock_do_trace_start)(struct mm_struct *mm, bool write);
+	void (*mmap_lock_do_trace_ret)(struct mm_struct *mm, bool write,
+				       bool success);
+	void (*mmap_lock_do_trace_rel)(struct mm_struct *mm, bool write);
 
 	/*
 	 * the hook engine patches text through the fixmap and resolves these
@@ -263,7 +393,15 @@ struct droid_lkm_ksym {
 	/* the USER_NS=n stubs hard-code these, resolve them once */
 	struct user_namespace *init_user_ns;	/* init_user_ns */
 	struct task_struct *init_task;		/* init_task */
+	struct pid_namespace *init_pid_ns;	/* init_pid_ns */
 };
+
+struct workqueue_struct *droid_lkm_alloc_workqueue(const char *name,
+						   unsigned int flags,
+						   int max_active);
+void droid_lkm_flush_workqueue(struct workqueue_struct *wq);
+int droid_lkm_mmap_write_lock_killable(struct mm_struct *mm);
+void droid_lkm_mmap_write_unlock(struct mm_struct *mm);
 
 /* false when the text patch path cannot run, one warning names what is missing */
 bool droid_lkm_text_patch_ready(void);
@@ -371,6 +509,60 @@ struct user_namespace *droid_lkm_get_user_ns(struct user_namespace *ns);
 	X(inode_init_once, "inode_init_once") \
 	X(simple_inode_init_ts, "simple_inode_init_ts") \
 	X(overflowgid_addr, "overflowgid") \
+	X(overflowuid_addr, "overflowuid") \
+	X(simple_dir_operations, "simple_dir_operations") \
+	X(register_filesystem, "register_filesystem") \
+	X(unregister_filesystem, "unregister_filesystem") \
+	X(kern_unmount, "kern_unmount") \
+	X(new_inode, "new_inode") \
+	X(iput, "iput") \
+	X(d_make_root, "d_make_root") \
+	X(d_add, "d_add") \
+	X(dput, "dput") \
+	X(kill_anon_super, "kill_anon_super") \
+	X(lockref_get, "lockref_get") \
+	X(full_name_hash, "full_name_hash") \
+	X(current_umask, "current_umask") \
+	X(current_time, "current_time") \
+	X(default_llseek, "default_llseek") \
+	X(noop_llseek, "noop_llseek") \
+	X(simple_read_from_buffer, "simple_read_from_buffer") \
+	X(send_sig, "send_sig") \
+	X(get_pid_task, "get_pid_task") \
+	X(pid_task, "pid_task") \
+	X(put_pid, "put_pid") \
+	X(__put_task_struct, "__put_task_struct") \
+	X(__put_task_struct_rcu_cb, "__put_task_struct_rcu_cb") \
+	X(task_active_pid_ns, "task_active_pid_ns") \
+	X(__task_pid_nr_ns, "__task_pid_nr_ns") \
+	X(proc_create, "proc_create") \
+	X(proc_create_data, "proc_create_data") \
+	X(proc_mkdir, "proc_mkdir") \
+	X(proc_remove, "proc_remove") \
+	X(remove_proc_entry, "remove_proc_entry") \
+	X(proc_dointvec, "proc_dointvec") \
+	X(single_open, "single_open") \
+	X(single_release, "single_release") \
+	X(__seq_open_private, "__seq_open_private") \
+	X(seq_release_private, "seq_release_private") \
+	X(seq_read, "seq_read") \
+	X(seq_lseek, "seq_lseek") \
+	X(seq_vprintf, "seq_vprintf") \
+	X(seq_write, "seq_write") \
+	X(find_vma, "find_vma") \
+	X(get_unused_fd_flags, "get_unused_fd_flags") \
+	X(put_unused_fd, "put_unused_fd") \
+	X(fd_install, "fd_install") \
+	X(fget, "fget") \
+	X(fput, "fput") \
+	X(rb_prev, "rb_prev") \
+	X(ktime_add_safe, "ktime_add_safe") \
+	X(ktime_get_real_seconds, "ktime_get_real_seconds") \
+	X(rcu_barrier, "rcu_barrier") \
+	X(call_rcu, "call_rcu") \
+	X(kvfree_call_rcu, "kvfree_call_rcu") \
+	X(destroy_workqueue, "destroy_workqueue") \
+	X(queue_work_on, "queue_work_on") \
 	X(register_sysctl, "register_sysctl") \
 	X(text_start, "_text") \
 	X(text_end, "_end") \
@@ -378,7 +570,8 @@ struct user_namespace *droid_lkm_get_user_ns(struct user_namespace *ns);
 	X(vmalloc_to_pfn, "vmalloc_to_pfn") \
 	X(set_fixmap, "__set_fixmap") \
 	X(init_user_ns, "init_user_ns") \
-	X(init_task, "init_task")
+	X(init_task, "init_task") \
+	X(init_pid_ns, "init_pid_ns")
 
 extern struct droid_lkm_ksym droid_lkm_ks;
 

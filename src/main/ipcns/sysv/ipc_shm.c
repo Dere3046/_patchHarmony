@@ -53,6 +53,7 @@
 #include <linux/uaccess.h>
 
 #include "ipc_util.h"
+#include "ds_ksym.h"
 
 /*
  * SHM_LOCK accounts RLIMIT_MEMLOCK against the caller, and the object it uses
@@ -1718,7 +1719,7 @@ long droid_lkm_do_shmat(int shmid, char __user *shmaddr, int shmflg,
 	if (err)
 		goto out_fput;
 
-	if (mmap_write_lock_killable(droid_lkm_task_mm(current))) {
+	if (droid_lkm_mmap_write_lock_killable(droid_lkm_task_mm(current))) {
 		err = -EINTR;
 		goto out_fput;
 	}
@@ -1739,7 +1740,7 @@ long droid_lkm_do_shmat(int shmid, char __user *shmaddr, int shmflg,
 	if (IS_ERR_VALUE(addr))
 		err = (long)addr;
 invalid:
-	mmap_write_unlock(droid_lkm_task_mm(current));
+	droid_lkm_mmap_write_unlock(droid_lkm_task_mm(current));
 	if (populate)
 		mm_populate(addr, populate);
 
@@ -1813,7 +1814,7 @@ long ksys_shmdt(char __user *shmaddr)
 	if (addr & ~PAGE_MASK)
 		return retval;
 
-	if (mmap_write_lock_killable(mm))
+	if (droid_lkm_mmap_write_lock_killable(mm))
 		return -EINTR;
 
 	/*
@@ -1901,7 +1902,7 @@ long ksys_shmdt(char __user *shmaddr)
 
 #endif
 
-	mmap_write_unlock(mm);
+	droid_lkm_mmap_write_unlock(mm);
 	return retval;
 }
 

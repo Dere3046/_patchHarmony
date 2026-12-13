@@ -17,6 +17,25 @@
 #include <linux/slab.h>
 #include <linux/fs.h>
 #include <linux/mount.h>
+#include <linux/dcache.h>
+#include <linux/stringhash.h>
+#include <linux/lockref.h>
+#include <linux/namei.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <linux/sysctl.h>
+#include <linux/workqueue.h>
+#include <linux/rbtree.h>
+#include <linux/ktime.h>
+#include <linux/timekeeping.h>
+#include <linux/rcupdate.h>
+#include <linux/tracepoint-defs.h>
+#include <linux/jump_label.h>
+#include <linux/highuid.h>
+#include <linux/pid.h>
+#include <linux/pid_namespace.h>
+#include <linux/sched/signal.h>
+#include <linux/sched/task.h>
 #include <linux/ipc.h>
 #include <linux/msg.h>
 #include <linux/sem.h>
@@ -450,4 +469,586 @@ __nocfi noinline void inode_init_once(struct inode *inode)
  * module cannot intercept, so the local copy is filled from the kernel address
  * in droid_lkm_ksym_init() before any module code runs
  */
+/*
+ * data, not a function: from_kgid_munged() / from_kuid_munged() read these
+ * through inlines the module cannot intercept, so local copies are filled from
+ * the kernel addresses in droid_lkm_ksym_init() before any module code runs
+ */
 typeof(overflowgid) overflowgid;
+typeof(overflowuid) overflowuid;
+
+#ifdef CONFIG_SYSCTL
+__nocfi noinline void unregister_sysctl_table(struct ctl_table_header *header)
+{
+	if (droid_lkm_ks.unregister_sysctl_table) {
+		droid_lkm_ks.unregister_sysctl_table(header);
+	}
+}
+#endif
+
+__nocfi noinline int register_filesystem(struct file_system_type *fs)
+{
+	if (!droid_lkm_ks.register_filesystem) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.register_filesystem(fs);
+}
+
+__nocfi noinline int unregister_filesystem(struct file_system_type *fs)
+{
+	if (!droid_lkm_ks.unregister_filesystem) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.unregister_filesystem(fs);
+}
+
+__nocfi noinline void kern_unmount(struct vfsmount *mnt)
+{
+	if (droid_lkm_ks.kern_unmount) {
+		droid_lkm_ks.kern_unmount(mnt);
+	}
+}
+
+__nocfi noinline struct inode *new_inode(struct super_block *sb)
+{
+	if (!droid_lkm_ks.new_inode) {
+		return NULL;
+	}
+	return droid_lkm_ks.new_inode(sb);
+}
+
+__nocfi noinline void iput(struct inode *inode)
+{
+	if (droid_lkm_ks.iput) {
+		droid_lkm_ks.iput(inode);
+	}
+}
+
+__nocfi noinline struct dentry *d_make_root(struct inode *root_inode)
+{
+	if (!droid_lkm_ks.d_make_root) {
+		return NULL;
+	}
+	return droid_lkm_ks.d_make_root(root_inode);
+}
+
+__nocfi noinline void d_add(struct dentry *entry, struct inode *inode)
+{
+	if (droid_lkm_ks.d_add) {
+		droid_lkm_ks.d_add(entry, inode);
+	}
+}
+
+__nocfi noinline void dput(struct dentry *dentry)
+{
+	if (droid_lkm_ks.dput) {
+		droid_lkm_ks.dput(dentry);
+	}
+}
+
+__nocfi noinline void kill_anon_super(struct super_block *sb)
+{
+	if (droid_lkm_ks.kill_anon_super) {
+		droid_lkm_ks.kill_anon_super(sb);
+	}
+}
+
+__nocfi noinline void lockref_get(struct lockref *lockref)
+{
+	if (droid_lkm_ks.lockref_get) {
+		droid_lkm_ks.lockref_get(lockref);
+	}
+}
+
+__nocfi noinline unsigned int full_name_hash(const void *salt, const char *name,
+					     unsigned int len)
+{
+	if (!droid_lkm_ks.full_name_hash) {
+		return 0;
+	}
+	return droid_lkm_ks.full_name_hash(salt, name, len);
+}
+
+__nocfi noinline int current_umask(void)
+{
+	if (!droid_lkm_ks.current_umask) {
+		return 0;
+	}
+	return droid_lkm_ks.current_umask();
+}
+
+__nocfi noinline struct timespec64 current_time(struct inode *inode)
+{
+	if (!droid_lkm_ks.current_time) {
+		return (struct timespec64){ 0 };
+	}
+	return droid_lkm_ks.current_time(inode);
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+__nocfi noinline struct timespec64 inode_set_ctime_current(struct inode *inode)
+{
+	if (!droid_lkm_ks.inode_set_ctime_current) {
+		return (struct timespec64){ 0 };
+	}
+	return droid_lkm_ks.inode_set_ctime_current(inode);
+}
+#endif
+
+__nocfi noinline loff_t default_llseek(struct file *file, loff_t offset,
+				       int whence)
+{
+	if (!droid_lkm_ks.default_llseek) {
+		return -ESPIPE;
+	}
+	return droid_lkm_ks.default_llseek(file, offset, whence);
+}
+
+__nocfi noinline loff_t noop_llseek(struct file *file, loff_t offset,
+				    int whence)
+{
+	if (!droid_lkm_ks.noop_llseek) {
+		return file->f_pos;
+	}
+	return droid_lkm_ks.noop_llseek(file, offset, whence);
+}
+
+__nocfi noinline ssize_t simple_read_from_buffer(void __user *to, size_t count,
+						 loff_t *ppos, const void *from,
+						 size_t available)
+{
+	if (!droid_lkm_ks.simple_read_from_buffer) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.simple_read_from_buffer(to, count, ppos, from,
+						    available);
+}
+
+__nocfi noinline int send_sig(int sig, struct task_struct *p, int priv)
+{
+	if (!droid_lkm_ks.send_sig) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.send_sig(sig, p, priv);
+}
+
+__nocfi noinline struct task_struct *get_pid_task(struct pid *pid,
+						  enum pid_type type)
+{
+	if (!droid_lkm_ks.get_pid_task) {
+		return NULL;
+	}
+	return droid_lkm_ks.get_pid_task(pid, type);
+}
+
+__nocfi noinline struct task_struct *pid_task(struct pid *pid,
+					      enum pid_type type)
+{
+	if (!droid_lkm_ks.pid_task) {
+		return NULL;
+	}
+	return droid_lkm_ks.pid_task(pid, type);
+}
+
+__nocfi noinline void put_pid(struct pid *pid)
+{
+	if (droid_lkm_ks.put_pid) {
+		droid_lkm_ks.put_pid(pid);
+	}
+}
+
+__nocfi noinline void __put_task_struct(struct task_struct *t)
+{
+	if (droid_lkm_ks.__put_task_struct) {
+		droid_lkm_ks.__put_task_struct(t);
+	}
+}
+
+__nocfi noinline void __put_task_struct_rcu_cb(struct rcu_head *rhp)
+{
+	if (droid_lkm_ks.__put_task_struct_rcu_cb) {
+		droid_lkm_ks.__put_task_struct_rcu_cb(rhp);
+	}
+}
+
+__nocfi noinline struct pid_namespace *
+task_active_pid_ns(struct task_struct *tsk)
+{
+	if (!droid_lkm_ks.task_active_pid_ns) {
+		return NULL;
+	}
+	return droid_lkm_ks.task_active_pid_ns(tsk);
+}
+
+__nocfi noinline pid_t __task_pid_nr_ns(struct task_struct *task,
+					enum pid_type type,
+					struct pid_namespace *ns)
+{
+	if (!droid_lkm_ks.__task_pid_nr_ns) {
+		return 0;
+	}
+	return droid_lkm_ks.__task_pid_nr_ns(task, type, ns);
+}
+
+#ifdef CONFIG_PROC_FS
+__nocfi noinline struct proc_dir_entry *
+proc_create(const char *name, umode_t mode, struct proc_dir_entry *parent,
+	    const struct proc_ops *proc_ops)
+{
+	if (!droid_lkm_ks.proc_create) {
+		return NULL;
+	}
+	return droid_lkm_ks.proc_create(name, mode, parent, proc_ops);
+}
+
+__nocfi noinline struct proc_dir_entry *
+proc_create_data(const char *name, umode_t mode, struct proc_dir_entry *parent,
+		 const struct proc_ops *proc_ops, void *data)
+{
+	if (!droid_lkm_ks.proc_create_data) {
+		return NULL;
+	}
+	return droid_lkm_ks.proc_create_data(name, mode, parent, proc_ops,
+					     data);
+}
+
+__nocfi noinline struct proc_dir_entry *
+proc_mkdir(const char *name, struct proc_dir_entry *parent)
+{
+	if (!droid_lkm_ks.proc_mkdir) {
+		return NULL;
+	}
+	return droid_lkm_ks.proc_mkdir(name, parent);
+}
+
+__nocfi noinline void proc_remove(struct proc_dir_entry *de)
+{
+	if (droid_lkm_ks.proc_remove) {
+		droid_lkm_ks.proc_remove(de);
+	}
+}
+
+__nocfi noinline void remove_proc_entry(const char *name,
+					struct proc_dir_entry *parent)
+{
+	if (droid_lkm_ks.remove_proc_entry) {
+		droid_lkm_ks.remove_proc_entry(name, parent);
+	}
+}
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 17, 0)
+__nocfi noinline void *PDE_DATA(const struct inode *inode)
+{
+	if (!droid_lkm_ks.PDE_DATA) {
+		return NULL;
+	}
+	return droid_lkm_ks.PDE_DATA(inode);
+}
+#endif
+#endif
+
+__nocfi noinline int proc_dointvec(DROID_LKM_CTL_TABLE *table, int write,
+				   void *buffer, size_t *lenp, loff_t *ppos)
+{
+	if (!droid_lkm_ks.proc_dointvec) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.proc_dointvec(table, write, buffer, lenp, ppos);
+}
+
+__nocfi noinline int single_open(struct file *file,
+				 int (*show)(struct seq_file *, void *),
+				 void *data)
+{
+	if (!droid_lkm_ks.single_open) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.single_open(file, show, data);
+}
+
+__nocfi noinline int single_release(struct inode *inode, struct file *file)
+{
+	if (!droid_lkm_ks.single_release) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.single_release(inode, file);
+}
+
+__nocfi noinline void *__seq_open_private(struct file *file,
+					  const struct seq_operations *op,
+					  int psize)
+{
+	if (!droid_lkm_ks.__seq_open_private) {
+		return NULL;
+	}
+	return droid_lkm_ks.__seq_open_private(file, op, psize);
+}
+
+__nocfi noinline int seq_release_private(struct inode *inode, struct file *file)
+{
+	if (!droid_lkm_ks.seq_release_private) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.seq_release_private(inode, file);
+}
+
+__nocfi noinline ssize_t seq_read(struct file *file, char __user *buf,
+				  size_t size, loff_t *ppos)
+{
+	if (!droid_lkm_ks.seq_read) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.seq_read(file, buf, size, ppos);
+}
+
+__nocfi noinline loff_t seq_lseek(struct file *file, loff_t offset, int whence)
+{
+	if (!droid_lkm_ks.seq_lseek) {
+		return -ESPIPE;
+	}
+	return droid_lkm_ks.seq_lseek(file, offset, whence);
+}
+
+__nocfi noinline void seq_printf(struct seq_file *m, const char *f, ...)
+{
+	va_list args;
+
+	if (!droid_lkm_ks.seq_vprintf) {
+		return;
+	}
+	va_start(args, f);
+	droid_lkm_ks.seq_vprintf(m, f, args);
+	va_end(args);
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+__nocfi noinline void __seq_puts(struct seq_file *m, const char *s)
+#else
+__nocfi noinline void seq_puts(struct seq_file *m, const char *s)
+#endif
+{
+	if (droid_lkm_ks.seq_puts_fn) {
+		droid_lkm_ks.seq_puts_fn(m, s);
+	}
+}
+
+__nocfi noinline int seq_write(struct seq_file *seq, const void *data,
+			       size_t len)
+{
+	if (!droid_lkm_ks.seq_write) {
+		return -1;
+	}
+	return droid_lkm_ks.seq_write(seq, data, len);
+}
+
+__nocfi noinline struct vm_area_struct *find_vma(struct mm_struct *mm,
+						 unsigned long addr)
+{
+	if (!droid_lkm_ks.find_vma) {
+		return NULL;
+	}
+	return droid_lkm_ks.find_vma(mm, addr);
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+__nocfi noinline struct vm_area_struct *
+find_vma_intersection(struct mm_struct *mm, unsigned long start,
+		      unsigned long end)
+{
+	if (!droid_lkm_ks.find_vma_intersection) {
+		struct vm_area_struct *vma = find_vma(mm, start);
+
+		if (vma && end <= vma->vm_start) {
+			vma = NULL;
+		}
+		return vma;
+	}
+	return droid_lkm_ks.find_vma_intersection(mm, start, end);
+}
+#endif
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
+__nocfi noinline int compat_vma_mmap_prepare(struct file *file,
+					     struct vm_area_struct *vma)
+{
+	if (!droid_lkm_ks.compat_vma_mmap_prepare) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.compat_vma_mmap_prepare(file, vma);
+}
+#endif
+
+__nocfi noinline int get_unused_fd_flags(unsigned int flags)
+{
+	if (!droid_lkm_ks.get_unused_fd_flags) {
+		return -ENOSYS;
+	}
+	return droid_lkm_ks.get_unused_fd_flags(flags);
+}
+
+__nocfi noinline void put_unused_fd(unsigned int fd)
+{
+	if (droid_lkm_ks.put_unused_fd) {
+		droid_lkm_ks.put_unused_fd(fd);
+	}
+}
+
+__nocfi noinline void fd_install(unsigned int fd, struct file *file)
+{
+	if (droid_lkm_ks.fd_install) {
+		droid_lkm_ks.fd_install(fd, file);
+	}
+}
+
+__nocfi noinline struct file *fget(unsigned int fd)
+{
+	if (!droid_lkm_ks.fget) {
+		return NULL;
+	}
+	return droid_lkm_ks.fget(fd);
+}
+
+__nocfi noinline void fput(struct file *file)
+{
+	if (droid_lkm_ks.fput) {
+		droid_lkm_ks.fput(file);
+	}
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
+__nocfi noinline struct fd fdget(unsigned int fd)
+{
+	if (!droid_lkm_ks.fdget_fn) {
+		return (struct fd){ 0 };
+	}
+	return droid_lkm_ks.fdget_fn(fd);
+}
+#else
+__nocfi noinline unsigned long __fdget(unsigned int fd)
+{
+	if (!droid_lkm_ks.__fdget_fn) {
+		return 0;
+	}
+	return droid_lkm_ks.__fdget_fn(fd);
+}
+#endif
+
+__nocfi noinline struct rb_node *rb_prev(const struct rb_node *node)
+{
+	if (!droid_lkm_ks.rb_prev) {
+		return NULL;
+	}
+	return droid_lkm_ks.rb_prev(node);
+}
+
+__nocfi noinline ktime_t ktime_add_safe(const ktime_t lhs, const ktime_t rhs)
+{
+	if (!droid_lkm_ks.ktime_add_safe) {
+		return lhs + rhs;
+	}
+	return droid_lkm_ks.ktime_add_safe(lhs, rhs);
+}
+
+__nocfi noinline time64_t ktime_get_real_seconds(void)
+{
+	if (!droid_lkm_ks.ktime_get_real_seconds) {
+		return 0;
+	}
+	return droid_lkm_ks.ktime_get_real_seconds();
+}
+
+__nocfi noinline void rcu_barrier(void)
+{
+	if (droid_lkm_ks.rcu_barrier) {
+		droid_lkm_ks.rcu_barrier();
+	}
+}
+
+__nocfi noinline void call_rcu(struct rcu_head *head, rcu_callback_t func)
+{
+	if (droid_lkm_ks.call_rcu) {
+		droid_lkm_ks.call_rcu(head, func);
+	}
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+__nocfi noinline void kvfree_call_rcu(struct rcu_head *head, void *ptr)
+{
+	if (droid_lkm_ks.kvfree_call_rcu) {
+		droid_lkm_ks.kvfree_call_rcu(head, ptr);
+	}
+}
+#else
+__nocfi noinline void kvfree_call_rcu(struct rcu_head *head,
+				      rcu_callback_t func)
+{
+	if (droid_lkm_ks.kvfree_call_rcu) {
+		droid_lkm_ks.kvfree_call_rcu(head, func);
+	}
+}
+#endif
+
+__nocfi noinline struct workqueue_struct *
+droid_lkm_alloc_workqueue(const char *name, unsigned int flags, int max_active)
+{
+	if (!droid_lkm_ks.alloc_wq) {
+		return NULL;
+	}
+	return droid_lkm_ks.alloc_wq("%s", flags, max_active, name);
+}
+
+__nocfi noinline void droid_lkm_flush_workqueue(struct workqueue_struct *wq)
+{
+	if (droid_lkm_ks.flush_wq) {
+		droid_lkm_ks.flush_wq(wq);
+	}
+}
+
+__nocfi noinline void destroy_workqueue(struct workqueue_struct *wq)
+{
+	if (droid_lkm_ks.destroy_workqueue) {
+		droid_lkm_ks.destroy_workqueue(wq);
+	}
+}
+
+__nocfi noinline bool queue_work_on(int cpu, struct workqueue_struct *wq,
+				    struct work_struct *work)
+{
+	if (!droid_lkm_ks.queue_work_on) {
+		return false;
+	}
+	return droid_lkm_ks.queue_work_on(cpu, wq, work);
+}
+
+static inline bool droid_lkm_tp_active(const struct tracepoint *tp)
+{
+	if (!tp) {
+		return false;
+	}
+	return atomic_read(&tp->key.enabled) > 0;
+}
+
+__nocfi noinline int droid_lkm_mmap_write_lock_killable(struct mm_struct *mm)
+{
+	int ret;
+
+	if (droid_lkm_ks.mmap_lock_do_trace_start &&
+	    droid_lkm_tp_active(droid_lkm_ks.tp_mmap_lock_start)) {
+		droid_lkm_ks.mmap_lock_do_trace_start(mm, true);
+	}
+	ret = down_write_killable(&mm->mmap_lock);
+	if (droid_lkm_ks.mmap_lock_do_trace_ret &&
+	    droid_lkm_tp_active(droid_lkm_ks.tp_mmap_lock_ret)) {
+		droid_lkm_ks.mmap_lock_do_trace_ret(mm, true, ret == 0);
+	}
+	return ret;
+}
+
+__nocfi noinline void droid_lkm_mmap_write_unlock(struct mm_struct *mm)
+{
+	if (droid_lkm_ks.mmap_lock_do_trace_rel &&
+	    droid_lkm_tp_active(droid_lkm_ks.tp_mmap_lock_rel)) {
+		droid_lkm_ks.mmap_lock_do_trace_rel(mm, true);
+	}
+	up_write(&mm->mmap_lock);
+}

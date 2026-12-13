@@ -176,8 +176,10 @@ dlc_ftbv_handle(pid_t vnr, unsigned long ret_ip)
 	 * child namespaces, find_task_by_vpid misses. Fall back to init_pid_ns
 	 * under rcu_read_lock to retrieve the real task_struct.
 	 */
-	if (dlc_vendor_syms.find_task_by_pid_ns && dlc_vendor_syms.init_pid_ns) {
-		struct pid_namespace *ns = task_active_pid_ns(current);
+	if (dlc_vendor_syms.find_task_by_pid_ns && dlc_vendor_syms.init_pid_ns &&
+	    dlc_vendor_syms.task_active_pid_ns) {
+		struct pid_namespace *ns =
+			dlc_vendor_syms.task_active_pid_ns(current);
 
 		if (ns && ns != dlc_vendor_syms.init_pid_ns) {
 			rcu_read_lock();
