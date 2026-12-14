@@ -121,8 +121,6 @@ struct droid_lkm_ksym {
 			     unsigned long start, size_t len,
 			     struct list_head *uf, bool unlock);
 
-	void (*switch_task_namespaces)(struct task_struct *p, struct nsproxy *new);
-
 	/*
 	 * mqueue vfs helpers. exported by the kernel the module links against,
 	 * trimmed from some GKI kernels by TRIM_UNUSED_KSYMS, so they resolve at
@@ -445,7 +443,6 @@ struct user_namespace *droid_lkm_get_user_ns(struct user_namespace *ns);
 	X(shmem_unlock_mapping, "shmem_unlock_mapping") \
 	X(alloc_file_clone, "alloc_file_clone") \
 	X(__mm_populate, "__mm_populate") \
-	X(switch_task_namespaces, "switch_task_namespaces") \
 	X(inode_permission, "inode_permission") \
 	X(mnt_want_write, "mnt_want_write") \
 	X(mnt_drop_write, "mnt_drop_write") \

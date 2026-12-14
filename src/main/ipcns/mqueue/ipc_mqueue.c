@@ -199,7 +199,7 @@ static inline struct mqueue_inode_info *MQUEUE_I(struct inode *inode)
  */
 static inline struct ipc_namespace *__get_ns_from_inode(struct inode *inode)
 {
-	return get_ipc_ns(inode->i_sb->s_fs_info);
+	return droid_lkm_ipcns_get_not_zero(inode->i_sb->s_fs_info);
 }
 
 static struct ipc_namespace *get_ns_from_inode(struct inode *inode)
@@ -476,7 +476,7 @@ static void mqueue_fs_context_free(struct fs_context *fc)
 {
 	struct mqueue_fs_context *ctx = fc->fs_private;
 
-	put_ipc_ns(ctx->ipc_ns);
+	droid_lkm_ipcns_put(ctx->ipc_ns);
 	kfree(ctx);
 }
 
@@ -488,7 +488,7 @@ static int mqueue_init_fs_context(struct fs_context *fc)
 	if (!ctx)
 		return -ENOMEM;
 
-	ctx->ipc_ns = get_ipc_ns(droid_lkm_ipcns_current());
+	ctx->ipc_ns = droid_lkm_ipcns_get(droid_lkm_ipcns_current());
 	put_user_ns(fc->user_ns);
 	fc->user_ns = droid_lkm_get_user_ns(droid_lkm_ipcns_user_ns(ctx->ipc_ns));
 	fc->fs_private = ctx;
@@ -511,8 +511,8 @@ static __nocfi noinline struct vfsmount *mq_create_mount(struct ipc_namespace *n
 
 	ctx = fc->fs_private;
 	ctx->newns = true;
-	put_ipc_ns(ctx->ipc_ns);
-	ctx->ipc_ns = get_ipc_ns(ns);
+	droid_lkm_ipcns_put(ctx->ipc_ns);
+	ctx->ipc_ns = droid_lkm_ipcns_get(ns);
 	put_user_ns(fc->user_ns);
 	fc->user_ns = droid_lkm_get_user_ns(droid_lkm_ipcns_user_ns(ctx->ipc_ns));
 
@@ -593,8 +593,7 @@ static void mqueue_evict_inode(struct inode *inode)
 		put_ucounts(info->ucounts);
 		info->ucounts = NULL;
 	}
-	if (ipc_ns)
-		put_ipc_ns(ipc_ns);
+	droid_lkm_ipcns_put(ipc_ns);
 }
 
 static int mqueue_create_attr(struct dentry *dentry, umode_t mode, void *arg)
@@ -633,7 +632,7 @@ static int mqueue_create_attr(struct dentry *dentry, umode_t mode, void *arg)
 		goto out_unlock;
 	}
 
-	put_ipc_ns(ipc_ns);
+	droid_lkm_ipcns_put(ipc_ns);
 	dir->i_size += DIRENT_SIZE;
 	droid_lkm_mq_inode_init_ts(dir);
 
@@ -642,8 +641,7 @@ static int mqueue_create_attr(struct dentry *dentry, umode_t mode, void *arg)
 	return 0;
 out_unlock:
 	spin_unlock(&mq_lock);
-	if (ipc_ns)
-		put_ipc_ns(ipc_ns);
+	droid_lkm_ipcns_put(ipc_ns);
 	return error;
 }
 
@@ -1835,7 +1833,10 @@ int droid_lkm_mq_init_ns(struct ipc_namespace *ns)
 
 void droid_lkm_mq_clear_sbinfo(struct ipc_namespace *ns)
 {
+	/* pair with __get_ns_from_inode() before dropping the mount */
+	spin_lock(&mq_lock);
 	droid_lkm_mq_ptr(ns)->mnt_sb->s_fs_info = NULL;
+	spin_unlock(&mq_lock);
 }
 
 int __init droid_lkm_mqueue_fs_init(void)

@@ -81,8 +81,14 @@ static int droid_lkm_features_show(struct seq_file *m, void *v)
 		   droid_lkm_pidns_impl_name(),
 		   droid_lkm_pidns_backends(),
 		   droid_lkm_pidns_nsproxy_enabled() ? 1 : 0);
+	if (droid_lkm_pidns_ready() && !strcmp(droid_lkm_pidns_impl_name(), "main")) {
+		seq_printf(m, "pidns objects %u retained of %u, %u bytes each, busy=%d\n",
+			   droid_lkm_pidns_tracked(), DROID_LKM_PIDNS_MAX,
+			   droid_lkm_pidns_object_bytes(), droid_lkm_pidns_busy());
+	}
 	seq_printf(m, "%-20s %-7s\n", "ipcns",
 		   droid_lkm_ipcns_ready() ? "ready" : "off");
+	droid_lkm_ipcns_stats(m);
 	seq_printf(m, "%-20s %-7s shim=%s\n", "mqueue_fs",
 		   droid_lkm_mqueue_fs_is_up() ? "up" : "off",
 		   droid_lkm_mqueue_ready() ? "yes" : "no");

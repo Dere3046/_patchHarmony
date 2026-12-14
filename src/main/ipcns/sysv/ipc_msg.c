@@ -41,139 +41,11 @@
 #include <linux/rwsem.h>
 #include <linux/nsproxy.h>
 #include <linux/ipc_namespace.h>
-#include <linux/rhashtable.h>
-#include <linux/atomic.h>
-#include <linux/list.h>
-#include <linux/mutex.h>
 #include <linux/rcupdate.h>
 
 #include <asm/current.h>
 #include <linux/uaccess.h>
 #include "ipc_util.h"
-
-/*
- * per namespace message accounting. 6.1 holds the two counters in percpu
- * counters whose local add and sub helpers have no equivalent before it; 5.10
- * and 5.15 hold the same two quantities in the atomic counters of the same
- * struct. both branches account the same bytes and headers, so MSG_INFO
- * reports real numbers everywhere and the counters stay per namespace.
- */
-/*
- * per namespace message accounting, owned by this module. the kernel's
- * ipc_namespace carries percpu counters from 6.1 and atomic ones before it, but
- * every one of those offsets comes from the headers this module was built with.
- * a device kernel whose struct differs then makes the kernel write through an
- * offset that is not mapped, which is a level 3 translation fault inside
- * percpu_counter_init on 6.1.118. keeping the counters here means no kernel
- * struct offset is assumed anywhere in this file
- */
-struct droid_lkm_msg_acct {
-	struct list_head list;
-	struct ipc_namespace *ns;
-	atomic64_t bytes;
-	atomic64_t hdrs;
-};
-
-static LIST_HEAD(droid_lkm_msg_acct_list);
-static DEFINE_MUTEX(droid_lkm_msg_acct_lock);
-
-static struct droid_lkm_msg_acct *droid_lkm_msg_acct_get(struct ipc_namespace *ns)
-{
-	struct droid_lkm_msg_acct *a;
-
-	list_for_each_entry(a, &droid_lkm_msg_acct_list, list)
-		if (a->ns == ns)
-			return a;
-	return NULL;
-}
-
-static int droid_lkm_msg_acct_init(struct ipc_namespace *ns)
-{
-	struct droid_lkm_msg_acct *a;
-
-	if (!ns)
-		return -EINVAL;
-	a = kzalloc(sizeof(*a), GFP_KERNEL);
-	if (!a)
-		return -ENOMEM;
-	a->ns = ns;
-	atomic64_set(&a->bytes, 0);
-	atomic64_set(&a->hdrs, 0);
-	mutex_lock(&droid_lkm_msg_acct_lock);
-	if (droid_lkm_msg_acct_get(ns)) {
-		mutex_unlock(&droid_lkm_msg_acct_lock);
-		kfree(a);
-		return 0;
-	}
-	list_add_rcu(&a->list, &droid_lkm_msg_acct_list);
-	mutex_unlock(&droid_lkm_msg_acct_lock);
-	return 0;
-}
-
-static void droid_lkm_msg_acct_exit(struct ipc_namespace *ns)
-{
-	struct droid_lkm_msg_acct *a;
-
-	mutex_lock(&droid_lkm_msg_acct_lock);
-	a = droid_lkm_msg_acct_get(ns);
-	if (a) {
-		list_del_rcu(&a->list);
-		synchronize_rcu();
-		kfree(a);
-	}
-	mutex_unlock(&droid_lkm_msg_acct_lock);
-}
-
-static void droid_lkm_msg_acct_add(struct ipc_namespace *ns, long bytes, long hdrs)
-{
-	struct droid_lkm_msg_acct *a;
-	unsigned long irq;
-
-	rcu_read_lock();
-	list_for_each_entry_rcu(a, &droid_lkm_msg_acct_list, list) {
-		if (a->ns != ns)
-			continue;
-		local_irq_save(irq);
-		atomic64_add(bytes, &a->bytes);
-		atomic64_add(hdrs, &a->hdrs);
-		local_irq_restore(irq);
-		break;
-	}
-	rcu_read_unlock();
-}
-
-static void droid_lkm_msg_acct_bytes(struct ipc_namespace *ns, long bytes)
-{
-	droid_lkm_msg_acct_add(ns, bytes, 0);
-}
-
-static void droid_lkm_msg_acct_hdrs(struct ipc_namespace *ns, long hdrs)
-{
-	droid_lkm_msg_acct_add(ns, 0, hdrs);
-}
-
-static long droid_lkm_msg_acct_read(struct ipc_namespace *ns, bool bytes)
-{
-	struct droid_lkm_msg_acct *a;
-	long v = 0;
-
-	rcu_read_lock();
-	a = droid_lkm_msg_acct_get(ns);
-	if (a)
-		v = (long)atomic64_read(bytes ? &a->bytes : &a->hdrs);
-	rcu_read_unlock();
-	return v;
-}
-
-static long droid_lkm_msg_acct_bytes_read(struct ipc_namespace *ns)
-{
-	return droid_lkm_msg_acct_read(ns, true);
-}
-
-static long droid_lkm_msg_acct_hdrs_read(struct ipc_namespace *ns)
-{
-	return droid_lkm_msg_acct_read(ns, false);
-}
 
 /* one msq_queue structure for each present queue on the system */
 struct msg_queue {
@@ -429,11 +301,8 @@ static void freeque(struct ipc_namespace *ns, struct kern_ipc_perm *ipcp)
 	wake_up_q(&wake_q);
 	rcu_read_unlock();
 
-	list_for_each_entry_safe(msg, t, &msq->q_messages, m_list) {
-		droid_lkm_msg_acct_hdrs(ns, -1);
+	list_for_each_entry_safe(msg, t, &msq->q_messages, m_list)
 		free_msg(msg);
-	}
-	droid_lkm_msg_acct_bytes(ns, -(long)msq->q_cbytes);
 	ipc_update_pid(&msq->q_lspid, NULL);
 	ipc_update_pid(&msq->q_lrpid, NULL);
 	ipc_rcu_putref(&msq->q_perm, msg_rcu_free);
@@ -618,9 +487,34 @@ out_up:
 	return err;
 }
 
+/*
+ * Only MSG_INFO needs namespace totals. The IDR read lock pins each queue
+ * while its own lock gives us a consistent pair of counts. Keep send and
+ * receive independent of the number and layout of other namespaces.
+ */
+static void msg_queue_totals(struct ipc_ids *ids, struct msginfo *info)
+{
+	struct kern_ipc_perm *perm;
+	u64 bytes = 0, headers = 0;
+	int id;
+
+	idr_for_each_entry(&ids->ipcs_idr, perm, id) {
+		struct msg_queue *msq = container_of(perm, struct msg_queue, q_perm);
+
+		ipc_lock_object(perm);
+		bytes += msq->q_cbytes;
+		headers += msq->q_qnum;
+		ipc_unlock_object(perm);
+		cond_resched();
+	}
+	info->msgmap = min_t(u64, headers, INT_MAX);
+	info->msgtql = min_t(u64, bytes, INT_MAX);
+}
+
 static int msgctl_info(struct ipc_namespace *ns, int msqid,
 			 int cmd, struct msginfo *msginfo)
 {
+	struct ipc_ids *ids = &msg_ids(ns);
 	int err;
 	int max_idx;
 
@@ -644,21 +538,17 @@ static int msgctl_info(struct ipc_namespace *ns, int msqid,
 	 * value the ternary selects always fits
 	 */
 	msginfo->msgseg = (unsigned short)MSGSEG;
-	down_read(&msg_ids(ns).rwsem);
-	if (cmd == MSG_INFO)
-		msginfo->msgpool = msg_ids(ns).in_use;
-	max_idx = ipc_get_maxidx(&msg_ids(ns));
-	up_read(&msg_ids(ns).rwsem);
+	down_read(&ids->rwsem);
+	max_idx = ipc_get_maxidx(ids);
 	if (cmd == MSG_INFO) {
-		msginfo->msgmap = min_t(int, droid_lkm_msg_acct_hdrs_read(ns),
-				     INT_MAX);
-		msginfo->msgtql = min_t(int, droid_lkm_msg_acct_bytes_read(ns),
-				     INT_MAX);
+		msginfo->msgpool = ids->in_use;
+		msg_queue_totals(ids, msginfo);
 	} else {
 		msginfo->msgmap = MSGMAP;
 		msginfo->msgpool = MSGPOOL;
 		msginfo->msgtql = MSGTQL;
 	}
+	up_read(&ids->rwsem);
 	return (max_idx < 0) ? 0 : max_idx;
 }
 
@@ -1089,8 +979,6 @@ static long do_msgsnd(int msqid, long mtype, void __user *mtext,
 		list_add_tail(&msg->m_list, &msq->q_messages);
 		msq->q_cbytes += msgsz;
 		msq->q_qnum++;
-		droid_lkm_msg_acct_bytes(ns, msgsz);
-		droid_lkm_msg_acct_hdrs(ns, 1);
 	}
 
 	err = 0;
@@ -1314,8 +1202,6 @@ static long do_msgrcv(int msqid, void __user *buf, size_t bufsz, long msgtyp, in
 			msq->q_rtime = ktime_get_real_seconds();
 			ipc_update_pid(&msq->q_lrpid, task_tgid(current));
 			msq->q_cbytes -= msg->m_ts;
-			droid_lkm_msg_acct_bytes(ns, -(long)msg->m_ts);
-			droid_lkm_msg_acct_hdrs(ns, -1);
 			ss_wakeup(msq, &wake_q, false);
 
 			goto out_unlock0;
@@ -1452,19 +1338,13 @@ COMPAT_SYSCALL_DEFINE5(msgrcv, int, msqid, compat_uptr_t, msgp,
 }
 #endif
 
-int msg_init_ns(struct ipc_namespace *ns)
+void ds_msg_init_ns(struct ipc_namespace *ns)
 {
-	int ret;
-
 	droid_lkm_msg_ctlmax(ns) = MSGMAX;
 	droid_lkm_msg_ctlmnb(ns) = MSGMNB;
 	droid_lkm_msg_ctlmni(ns) = MSGMNI;
 
-	ret = droid_lkm_msg_acct_init(ns);
-	if (ret)
-		return ret;
 	ipc_init_ids(&msg_ids(ns));
-	return 0;
 }
 
 #ifdef CONFIG_PROC_FS
@@ -1498,9 +1378,7 @@ static int sysvipc_msg_proc_show(struct seq_file *s, void *it)
 
 void msg_init(void)
 {
-	msg_init_ns(&init_ipc_ns);
-
-	ipc_init_proc_interface("sysvipc/msg",
+	ipc_init_proc_interface("msg",
 				"       key      msqid perms      cbytes       qnum lspid lrpid   uid   gid  cuid  cgid      stime      rtime      ctime\n",
 				IPC_MSG_IDS, sysvipc_msg_proc_show);
 }

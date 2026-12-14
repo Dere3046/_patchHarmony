@@ -16,6 +16,7 @@
 #include "ds_features.h"
 #include "ds_ti.h"
 #include "ds_ipcns.h"
+#include "ds_ipc_compat.h"
 #include "ds_ksym.h"
 #include "ds_pidns.h"
 #include "ds_proc.h"
@@ -58,13 +59,10 @@ static const char *const droid_lkm_probe_syms[] = {
 	"do_mmap",
 	"shmem_file_setup",
 	"__arm64_sys_unshare",
-	"__arm64_sys_clone",
-	"__arm64_sys_clone3",
 	"__arm64_sys_setns",
 	"__arm64_sys_reboot",
 	"sys_call_table",
 	"create_new_namespaces",
-	"copy_namespaces",
 	"copy_process",
 	"unshare_nsproxy_namespaces",
 	"check_unshare_flags",

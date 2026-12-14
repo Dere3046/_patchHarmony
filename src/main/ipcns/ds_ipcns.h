@@ -22,6 +22,7 @@ void droid_lkm_ipcns_exit(void);
 struct ipc_namespace *droid_lkm_ipcns_create(void);
 
 struct ipc_namespace *droid_lkm_ipcns_get(struct ipc_namespace *ns);
+struct ipc_namespace *droid_lkm_ipcns_get_not_zero(struct ipc_namespace *ns);
 void droid_lkm_ipcns_put(struct ipc_namespace *ns);
 
 bool droid_lkm_ipcns_is_ours(struct ipc_namespace *ns);
@@ -39,13 +40,8 @@ struct ipc_namespace *droid_lkm_ipcns_host_ns(void);
 
 
 bool droid_lkm_ipcns_busy(void);
+void droid_lkm_ipcns_stats(struct seq_file *m);
 bool droid_lkm_ipcns_ready(void);
-
-
-bool droid_lkm_ipcns_task_is_host(struct task_struct *task);
-
-
-bool droid_lkm_ipcns_in_use(struct ipc_namespace *ns);
 
 
 struct ipc_namespace *droid_lkm_ipcns_current(void);

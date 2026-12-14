@@ -375,11 +375,9 @@ static inline unsigned long __nocfi droid_lkm_sym(const char *name)
 }
 
 void droid_lkm_reset_task_ns_refs(void);
-bool droid_lkm_any_task_ns_refs(void);
 
-void droid_lkm_task_ipc_deferred_run(void);
+void droid_lkm_keepalive_changed(void);
 void droid_lkm_keepalive_pin(void);
-void droid_lkm_keepalive_sync(void);
 void droid_lkm_keepalive_release(void);
 bool droid_lkm_is_ready(void);
 bool droid_lkm_mqueue_fs_is_up(void);

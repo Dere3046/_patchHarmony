@@ -131,7 +131,8 @@ __nocfi noinline int droid_lkm_ksym_init(void)
 
 	if (!droid_lkm_ks.proc_alloc_inum || !droid_lkm_ks.proc_free_inum ||
 	    !droid_lkm_ks.disable_pid_allocation || !droid_lkm_ks.group_send_sig_info ||
-	    !droid_lkm_ks.kernel_wait4 || !droid_lkm_ks.init_pid_ns) {
+	    !droid_lkm_ks.kernel_wait4 || !droid_lkm_ks.init_pid_ns ||
+	    !droid_lkm_ks.init_user_ns) {
 		droid_lkm_err("required thunks unresolved\n");
 		return -ENODATA;
 	}
