@@ -483,17 +483,12 @@ static int droid_lkm_slot_install_ipcns(void)
 	return 0;
 }
 
-#define DROID_LKM_NS_ALL                                                              \
-	(CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWNET |            \
-	 CLONE_NEWCGROUP | CLONE_NEWTIME | CLONE_NEWPID | CLONE_NEWUSER)
-
 static struct nsproxy *(*droid_lkm_cnn_orig)(unsigned long flags,
 				      struct task_struct *tsk,
 				      struct user_namespace *user_ns,
 				      struct fs_struct *fs);
 static struct ds_hook droid_lkm_cnn_hook;
 static bool droid_lkm_cnn_hooked;
-static int (*droid_lkm_check_unshare_flags_fn)(unsigned long flags);
 
 /*
  * the kernel's nsproxy copy and put paths hand the ipc pointer over without a
@@ -912,73 +907,6 @@ DROID_LKM_ENTRY __nocfi noinline struct nsproxy *droid_lkm_cnn_wrap(unsigned lon
 	return want_ipc ? nsp : droid_lkm_nsproxy_inherit(nsp);
 }
 
-/* a resolved function has to sit inside the kernel image, the same range the
- * text patch path trusts; without the bounds the range test is skipped */
-static bool droid_lkm_kernel_text_addr(unsigned long addr)
-{
-	if (!droid_lkm_ks.text_start || !droid_lkm_ks.text_end)
-		return true;
-
-	return addr >= droid_lkm_ks.text_start && addr < droid_lkm_ks.text_end;
-}
-
-/*
- * the kernel keeps check_unshare_flags static and never takes its address, so
- * BTI compiled it without a landing pad and an indirect branch into it faults.
- * a return is not checked by BTI: load the return address, return into the
- * function, and the function's own paciasp/autiasp brings the call back
- */
-static __nocfi noinline int droid_lkm_call_flag_check(int (*fn)(unsigned long),
-						      unsigned long flags)
-{
-	register unsigned long arg asm("x0") = flags;
-	register unsigned long target asm("x8") = (unsigned long)fn;
-
-	asm volatile(
-		"stp	x29, x30, [sp, #-16]!\n"
-		"mov	x29, sp\n"
-		"adr	x30, 1f\n"
-		"ret	x8\n"
-		"1:\n"
-		"ldp	x29, x30, [sp], #16\n"
-		: "+r"(arg)
-		: "r"(target)
-		: "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11",
-		  "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
-
-	return (int)arg;
-}
-
-static __nocfi noinline bool droid_lkm_unshare_precheck(unsigned long flags)
-{
-	unsigned long f = flags;
-
-	if (f & CLONE_NEWUSER)
-		f |= CLONE_THREAD | CLONE_FS;
-	if (f & CLONE_VM)
-		f |= CLONE_SIGHAND;
-	if (f & CLONE_SIGHAND)
-		f |= CLONE_THREAD;
-	if (f & CLONE_NEWNS)
-		f |= CLONE_FS;
-
-	if (droid_lkm_check_unshare_flags_fn &&
-	    droid_lkm_call_flag_check(droid_lkm_check_unshare_flags_fn, f))
-		return false;
-
-	if ((flags & DROID_LKM_NS_ALL) &&
-	    !ns_capable(droid_lkm_current_user_ns(), CAP_SYS_ADMIN))
-		return false;
-
-	if ((flags & CLONE_NEWPID) && droid_lkm_task_nsproxy(current) &&
-	    task_active_pid_ns(current) !=
-		    droid_lkm_nsproxy_pid_ns_for_children(
-			    droid_lkm_task_nsproxy(current)))
-		return false;
-
-	return true;
-}
-
 static __nocfi noinline long droid_lkm_unshare_legacy(const struct pt_regs *regs)
 {
 	struct pt_regs tmp = *regs;
@@ -1019,6 +947,7 @@ static __nocfi noinline long droid_lkm_unshare_legacy(const struct pt_regs *regs
 DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_unshare(const struct pt_regs *regs)
 {
 	unsigned long flags = regs->regs[0];
+	struct ipc_namespace *old_ipc = NULL;
 	long ret;
 
 	if (!(flags & (CLONE_NEWPID | CLONE_NEWIPC | CLONE_SYSVSEM)))
@@ -1050,23 +979,21 @@ DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_unshare(const struct pt_regs
 		return ret;
 	}
 
-	if (!droid_lkm_unshare_precheck(flags)) {
-		ret = ds_hook_call_orig(&droid_lkm_unshare_hook,
-					droid_lkm_orig_unshare)(regs);
-		droid_lkm_slot_inflight_put();
-		return ret;
-	}
-
+	/* The old IPC namespace can disappear during a successful switch.
+	 * Keep it pinned for SEM_UNDO, and leave all IPC state intact on error.
+	 */
 	if (flags & (CLONE_NEWIPC | CLONE_SYSVSEM))
-		droid_lkm_exit_sem(current);
-	if (flags & CLONE_NEWIPC)
-		droid_lkm_exit_shm(current);
-
+		old_ipc = droid_lkm_ipcns_task_ns_get(current);
 	ret = ds_hook_call_orig(&droid_lkm_unshare_hook,
-				droid_lkm_orig_unshare)(regs);
-
-	if (!ret)
+					droid_lkm_orig_unshare)(regs);
+	if (!ret) {
+		if (old_ipc)
+			droid_lkm_exit_sem_ns(current, old_ipc);
+		if (flags & CLONE_NEWIPC)
+			droid_lkm_exit_shm(current);
 		droid_lkm_keepalive_pin();
+	}
+	droid_lkm_ipcns_put(old_ipc);
 	droid_lkm_slot_inflight_put();
 	return ret;
 }
@@ -1104,16 +1031,6 @@ static int droid_lkm_nsproxy_hook_install(void)
 {
 	int ret;
 
-	droid_lkm_check_unshare_flags_fn =
-		(int (*)(unsigned long))droid_lkm_sym("check_unshare_flags");
-	if (droid_lkm_check_unshare_flags_fn &&
-	    !droid_lkm_kernel_text_addr(
-		    (unsigned long)droid_lkm_check_unshare_flags_fn)) {
-		droid_lkm_warn("check_unshare_flags %lx outside the image\n",
-			       (unsigned long)droid_lkm_check_unshare_flags_fn);
-		droid_lkm_check_unshare_flags_fn = NULL;
-	}
-
 	ret = ds_hook_install_critical_guard(&droid_lkm_cnn_hook,
 					     "create_new_namespaces",
 					     "droid_lkm_cnn_wrap",
@@ -1126,9 +1043,8 @@ static int droid_lkm_nsproxy_hook_install(void)
 	}
 
 	droid_lkm_cnn_hooked = true;
-	droid_lkm_info("nsproxy hook: create_new_namespaces 0x%016lx wrapped (orig=0x%016lx check_unshare_flags=0x%lx)\n",
-		droid_lkm_cnn_hook.addr, droid_lkm_cnn_hook.orig,
-		(unsigned long)droid_lkm_check_unshare_flags_fn);
+	droid_lkm_info("nsproxy hook: create_new_namespaces 0x%016lx wrapped (orig=0x%016lx)\n",
+		droid_lkm_cnn_hook.addr, droid_lkm_cnn_hook.orig);
 	return 0;
 }
 
