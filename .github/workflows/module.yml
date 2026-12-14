@@ -20,7 +20,7 @@ jobs:
           - { kmi: android14-6.1, image: android14-6.1-20260313 }
           - { kmi: android15-6.6, image: android15-6.6-20260313 }
           - { kmi: android16-6.12, image: android16-6.12-20260313 }
-          - { kmi: android17-6.18, image: android17-6.18-20260828 }
+          - { kmi: android17-6.18, image: android17-6.18-20261202 }
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/ylarod/ddk-min:${{ matrix.target.image }}

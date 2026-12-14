@@ -68,12 +68,12 @@
 #define DROID_LKM_SHM_MLOCK_TYPE	struct ucounts
 #define DROID_LKM_SHM_MLOCK_FIELD	struct ucounts *mlock_ucounts
 #define DROID_LKM_SHM_MLOCK(_shp)	((_shp)->mlock_ucounts)
-#define DROID_LKM_SHM_MLOCK_CUR()	current_ucounts()
+#define DROID_LKM_SHM_MLOCK_CUR()	droid_lkm_current_cred()->ucounts
 #else
 #define DROID_LKM_SHM_MLOCK_TYPE	struct user_struct
 #define DROID_LKM_SHM_MLOCK_FIELD	struct user_struct *mlock_user
 #define DROID_LKM_SHM_MLOCK(_shp)	((_shp)->mlock_user)
-#define DROID_LKM_SHM_MLOCK_CUR()	current_user()
+#define DROID_LKM_SHM_MLOCK_CUR()	droid_lkm_current_cred()->user
 #endif
 
 static inline struct file *droid_lkm_shm_hugetlb_file_setup(const char *name,
@@ -1264,7 +1264,7 @@ static int shmctl_do_lock(struct ipc_namespace *ns, int shmid, int cmd)
 	}
 
 	if (!ns_capable(droid_lkm_ipcns_user_ns(ns), CAP_IPC_LOCK)) {
-		kuid_t euid = current_euid();
+		kuid_t euid = droid_lkm_current_cred()->euid;
 
 		if (!uid_eq(euid, shp->shm_perm.uid) &&
 		    !uid_eq(euid, shp->shm_perm.cuid)) {

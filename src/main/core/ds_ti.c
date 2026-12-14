@@ -81,6 +81,8 @@ static struct ds_compat_field droid_lkm_fields[DROID_LKM_FIELD_COUNT] = {
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_FS, task_struct, fs)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_FLAGS, task_struct, flags)
 	DROID_LKM_FIELD(DROID_LKM_F_TASK_SE, task_struct, se)
+	DROID_LKM_FIELD(DROID_LKM_F_TASK_TIMER_SLACK_NS, task_struct, timer_slack_ns)
+	DROID_LKM_FIELD(DROID_LKM_F_TASK_SELF_EXEC_ID, task_struct, self_exec_id)
 	DROID_LKM_FIELD(DROID_LKM_F_SEQ_FILE_BUF, seq_file, buf)
 	DROID_LKM_FIELD(DROID_LKM_F_SEQ_FILE_COUNT, seq_file, count)
 	DROID_LKM_FIELD(DROID_LKM_F_SEQ_FILE_SIZE, seq_file, size)
