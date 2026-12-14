@@ -230,8 +230,9 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 	level = droid_lkm_pidns_level(parent) + 1;
 	if (level > MAX_PID_NS_LEVEL)
 		return ERR_PTR(-ENOSPC);
-	if (droid_lkm_pidns_tracked() >= DROID_LKM_PIDNS_MAX)
+	if (droid_lkm_pidns_tracked() >= DROID_LKM_PIDNS_MAX) {
 		return ERR_PTR(-ENOSPC);
+	}
 
 	ns = kmem_cache_zalloc(droid_lkm_pidns_cachep, GFP_KERNEL);
 	if (!ns)
@@ -275,14 +276,14 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 	INIT_LIST_HEAD(&e->zap_node);
 
 	spin_lock_irq(&droid_lkm_pidns_lock);
-	/* Serialize admission with publication, including concurrent creators. */
+	/* serialize admission with publication including concurrent creators */
 	if (droid_lkm_pidns_tracked() >= DROID_LKM_PIDNS_MAX) {
 		spin_unlock_irq(&droid_lkm_pidns_lock);
 		kfree(e);
 		err = -ENOSPC;
 		goto out_inum;
 	}
-	/* The next zap or rollback usually targets the newest namespace. */
+	/* the next zap or rollback usually targets the newest namespace */
 	list_add(&e->node, &droid_lkm_pidns_list);
 	atomic_inc(&droid_lkm_pidns_count);
 	spin_unlock_irq(&droid_lkm_pidns_lock);
@@ -342,8 +343,9 @@ void droid_lkm_pidns_untrack(struct pid_namespace *ns)
 		}
 	}
 	spin_unlock_irqrestore(&droid_lkm_pidns_lock, flags);
-	if (!droid_lkm_pidns_tracked())
+	if (!droid_lkm_pidns_tracked()) {
 		droid_lkm_keepalive_changed();
+	}
 }
 
 void droid_lkm_pidns_put(struct pid_namespace *ns)
@@ -381,21 +383,23 @@ void droid_lkm_pidns_put(struct pid_namespace *ns)
 	}
 #endif
 	/*
-	 * nsfs and zap references sit above the registry's permanent floor.
-	 * With CONFIG_PID_NS=n neither nsproxy nor struct pid pins the ns.
-	 * A pidfd can outlive free_pid()'s IDR removal and an RCU grace period:
-	 * final put_pid() still needs ns->pid_cachep. Children borrow parent too.
+	 * nsfs and zap references sit above the registry's permanent floor
+	 * with CONFIG_PID_NS=n neither nsproxy nor struct pid pins the ns
+	 * a pidfd can outlive free_pid()'s IDR removal and an RCU grace period
+	 * final put_pid() still needs ns->pid_cachep children borrow parent too
 	 */
 	if (ns && ns != droid_lkm_ks.init_pid_ns &&
-	    !refcount_dec_not_one(droid_lkm_pidns_refcount(ns)))
+	    !refcount_dec_not_one(droid_lkm_pidns_refcount(ns))) {
 		droid_lkm_dbg("pidns %p retained by registry\n", ns);
+	}
 }
 
-/* Only for creation failures before the first nsproxy store. */
+/* only for creation failures before the first nsproxy store */
 __nocfi noinline void droid_lkm_pidns_discard(struct pid_namespace *ns)
 {
-	if (!ns || ns == droid_lkm_ks.init_pid_ns)
+	if (!ns || ns == droid_lkm_ks.init_pid_ns) {
 		return;
+	}
 	if (droid_lkm_pid_use_native) {
 		droid_lkm_pidns_put(ns);
 		return;
@@ -525,45 +529,53 @@ static atomic_t droid_lkm_keepalive_held = ATOMIC_INIT(0);
 
 static void droid_lkm_reaper_wake(void)
 {
-	/* Publish queue changes even when coalescing with an earlier wake. */
-	if (!atomic_xchg(&reaper_pending, 1))
+	/* publish queue changes even when coalescing with an earlier wake */
+	if (!atomic_xchg(&reaper_pending, 1)) {
 		wake_up_interruptible(&droid_lkm_zap_wq);
+	}
 }
 
 void droid_lkm_keepalive_changed(void)
 {
-	/* The permanent proc pin needs no release event. */
-	if (unlikely(!droid_lkm_proc_ready()))
+	/* the permanent proc pin needs no release event */
+	if (unlikely(!droid_lkm_proc_ready())) {
 		droid_lkm_reaper_wake();
+	}
 }
 
 void droid_lkm_keepalive_pin(void)
 {
-	/* The installed proc hook already owns a permanent module reference. */
-	if (droid_lkm_proc_ready() || !try_module_get(THIS_MODULE))
+	/* the installed proc hook already owns a permanent module reference */
+	if (droid_lkm_proc_ready() || !try_module_get(THIS_MODULE)) {
 		return;
-	if (atomic_xchg(&droid_lkm_keepalive_held, 1))
+	}
+	if (atomic_xchg(&droid_lkm_keepalive_held, 1)) {
 		module_put(THIS_MODULE);
+	}
 }
 
 static void droid_lkm_keepalive_sync(void)
 {
-	/* Claim the old reference before sampling. A concurrent publisher
-	 * either precedes this exchange or installs its own reference.
+	/*
+	 * claim the old reference before sampling, a concurrent publisher
+	 * either precedes this exchange or installs its own reference
 	 */
-	if (!atomic_xchg(&droid_lkm_keepalive_held, 0))
+	if (!atomic_xchg(&droid_lkm_keepalive_held, 0)) {
 		return;
+	}
 	if (!droid_lkm_proc_ready() &&
 	    (droid_lkm_pidns_tracked() || droid_lkm_ipcns_busy()) &&
-	    !atomic_cmpxchg(&droid_lkm_keepalive_held, 0, 1))
+	    !atomic_cmpxchg(&droid_lkm_keepalive_held, 0, 1)) {
 		return;
+	}
 	module_put(THIS_MODULE);
 }
 
 void droid_lkm_keepalive_release(void)
 {
-	if (atomic_xchg(&droid_lkm_keepalive_held, 0) == 1)
+	if (atomic_xchg(&droid_lkm_keepalive_held, 0) == 1) {
 		module_put(THIS_MODULE);
+	}
 }
 
 static struct ns_common *droid_lkm_pidns_get_active(struct task_struct *task)

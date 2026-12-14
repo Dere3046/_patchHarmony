@@ -617,23 +617,26 @@ static int droid_lkm_exit_tp_remove(void)
 	return 0;
 }
 
-/* copy_ipcs() is a stub on module-owned IPC. Match free_nsproxy's put. */
+/* copy_ipcs() is a stub on module owned IPC, match free_nsproxy's put */
 static struct nsproxy *droid_lkm_nsproxy_inherit(struct nsproxy *nsp)
 {
 	struct ipc_namespace *ipc;
 
-	if (IS_ERR_OR_NULL(nsp) || droid_lkm_ipcns_is_kernel_owned())
+	if (IS_ERR_OR_NULL(nsp) || droid_lkm_ipcns_is_kernel_owned()) {
 		return nsp;
+	}
 	ipc = droid_lkm_nsproxy_ipc_ns(nsp);
-	if (droid_lkm_ipcns_is_ours(ipc))
+	if (droid_lkm_ipcns_is_ours(ipc)) {
 		droid_lkm_ipcns_get(ipc);
+	}
 	return nsp;
 }
 
 static void droid_lkm_nsproxy_drop(struct ipc_namespace *ipc)
 {
-	if (ipc && droid_lkm_ipcns_is_ours(ipc))
+	if (ipc && droid_lkm_ipcns_is_ours(ipc)) {
 		droid_lkm_ipcns_put(ipc);
+	}
 }
 
 static bool droid_lkm_nsproxy_last(struct nsproxy *nsp)
@@ -851,9 +854,10 @@ DROID_LKM_ENTRY __nocfi noinline struct nsproxy *droid_lkm_cnn_wrap(unsigned lon
 	struct ipc_namespace *new_ipc = NULL;
 	struct nsproxy *nsp;
 
-	if ((!want_pid && !want_ipc) || !droid_lkm_gate_allow())
+	if ((!want_pid && !want_ipc) || !droid_lkm_gate_allow()) {
 		return droid_lkm_nsproxy_inherit(
 			droid_lkm_cnn_call(flags, tsk, user_ns, fs));
+	}
 
 	if (want_pid) {
 		struct pid_namespace *old;
@@ -978,18 +982,22 @@ DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_unshare(const struct pt_regs
 		return ret;
 	}
 
-	/* The old IPC namespace can disappear during a successful switch.
-	 * Keep it pinned for SEM_UNDO, and leave all IPC state intact on error.
+	/*
+	 * the old IPC namespace can disappear during a successful switch
+	 * keep it pinned for SEM_UNDO and leave all IPC state intact on error
 	 */
-	if (flags & (CLONE_NEWIPC | CLONE_SYSVSEM))
+	if (flags & (CLONE_NEWIPC | CLONE_SYSVSEM)) {
 		old_ipc = droid_lkm_ipcns_task_ns_get(current);
+	}
 	ret = ds_hook_call_orig(&droid_lkm_unshare_hook,
 					droid_lkm_orig_unshare)(regs);
 	if (!ret) {
-		if (old_ipc)
+		if (old_ipc) {
 			droid_lkm_exit_sem_ns(current, old_ipc);
-		if (flags & CLONE_NEWIPC)
+		}
+		if (flags & CLONE_NEWIPC) {
 			droid_lkm_exit_shm(current);
+		}
 	}
 	droid_lkm_ipcns_put(old_ipc);
 	droid_lkm_slot_inflight_put();
@@ -1153,7 +1161,7 @@ void droid_lkm_slot_exit(void)
 	WRITE_ONCE(droid_lkm_slot_exiting, true);
 	smp_mb();
 
-	/* Drain unshare before removing the namespace hooks it relies on. */
+	/* drain unshare before removing the namespace hooks it relies on */
 	for (i = 0; i < ARRAY_SIZE(droid_lkm_ipc_slots); i++) {
 		const struct droid_lkm_ipc_slot *s = &droid_lkm_ipc_slots[i];
 

@@ -218,9 +218,10 @@ droid_lkm_ns_lookup(struct inode *dir, struct dentry *dentry,
 	       (int)dentry->d_name.len, dentry->d_name.name, (int)kind);
 
 	if (kind == DROID_LKM_NS_IPC) {
-		if (!droid_lkm_ipcns_is_kernel_owned())
+		if (!droid_lkm_ipcns_is_kernel_owned()) {
 			res = droid_lkm_ns_instantiate(dentry, task,
 						       &droid_lkm_ipcns_ops);
+		}
 	} else {
 		struct pid_namespace *ns;
 

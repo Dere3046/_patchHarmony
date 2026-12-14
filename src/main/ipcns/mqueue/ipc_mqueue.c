@@ -1828,7 +1828,7 @@ int droid_lkm_mq_init_ns(struct ipc_namespace *ns)
 
 void droid_lkm_mq_clear_sbinfo(struct ipc_namespace *ns)
 {
-	/* Pair with __get_ns_from_inode() before dropping the mount. */
+	/* pair with __get_ns_from_inode() before dropping the mount */
 	spin_lock(&mq_lock);
 	droid_lkm_mq_ptr(ns)->mnt_sb->s_fs_info = NULL;
 	spin_unlock(&mq_lock);
