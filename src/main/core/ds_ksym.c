@@ -81,6 +81,17 @@ __nocfi noinline int droid_lkm_ksym_init(void)
 	ds_compat_bind(droid_lkm_syms, ARRAY_SIZE(droid_lkm_syms));
 
 	/* resolve symbols whose kernel names drifted across GKI releases */
+	/* GKI 5.15 carries the two-argument __find_vma instead of find_vma. */
+	droid_lkm_ks.find_vma =
+		(typeof(droid_lkm_ks.find_vma))ds_compat_sym("find_vma");
+	if (!droid_lkm_ks.find_vma)
+		droid_lkm_ks.find_vma =
+			(typeof(droid_lkm_ks.find_vma))ds_compat_sym("__find_vma");
+	if (!droid_lkm_ks.find_vma) {
+		droid_lkm_err("neither find_vma nor __find_vma available for shmat/shmdt\n");
+		return -ENODATA;
+	}
+
 	droid_lkm_ks.seq_puts_fn =
 		(typeof(droid_lkm_ks.seq_puts_fn))ds_compat_sym("__seq_puts");
 	if (!droid_lkm_ks.seq_puts_fn) {

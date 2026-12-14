@@ -1849,6 +1849,7 @@ long ksys_shmdt(char __user *shmaddr)
 		 */
 		if ((vma->vm_ops == &shm_vm_ops) &&
 			(vma->vm_start - addr)/PAGE_SIZE == vma->vm_pgoff) {
+			unsigned long vend = vma->vm_end;
 
 			/*
 			 * Record the file of the shm segment being
@@ -1858,8 +1859,7 @@ long ksys_shmdt(char __user *shmaddr)
 			 */
 			file = vma->vm_file;
 			size = i_size_read(file_inode(vma->vm_file));
-			droid_lkm_munmap_locked(mm, vma->vm_start, vma->vm_end,
-						NULL);
+			droid_lkm_munmap_locked(mm, vma->vm_start, vend, NULL);
 			/*
 			 * We discovered the size of the shm segment, so
 			 * break out of here and fall through to the next
@@ -1867,7 +1867,7 @@ long ksys_shmdt(char __user *shmaddr)
 			 * searching for matching vma's.
 			 */
 			retval = 0;
-			vma = droid_lkm_find_vma(mm, vma->vm_end);
+			vma = droid_lkm_find_vma(mm, vend);
 			break;
 		}
 	}
