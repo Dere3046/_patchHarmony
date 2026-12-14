@@ -21,7 +21,6 @@
 #include <trace/events/sched.h>
 #include <asm/ptrace.h>
 #include <asm/unistd.h>
-#include <linux/uaccess.h>
 #include <linux/capability.h>
 #include <linux/user_namespace.h>
 
@@ -41,20 +40,13 @@
 #endif
 
 /* 6.18 builds with -Wmissing-prototypes */
-struct droid_lkm_clone_ctx;
-__nocfi noinline int droid_lkm_clone_ctx_enter(unsigned long flags, struct droid_lkm_clone_ctx *ctx);
-__nocfi noinline void droid_lkm_clone_ctx_leave(struct droid_lkm_clone_ctx *ctx, bool failed);
 DROID_LKM_ENTRY __nocfi noinline void droid_lkm_switch_wrap(struct task_struct *p, struct nsproxy *new);
 DROID_LKM_ENTRY __nocfi noinline void droid_lkm_exit_ns_wrap(struct task_struct *p);
 DROID_LKM_ENTRY __nocfi noinline void droid_lkm_do_exit_wrap(long code);
 DROID_LKM_ENTRY __nocfi noinline void droid_lkm_free_nsproxy_wrap(struct nsproxy *ns);
 DROID_LKM_ENTRY __nocfi noinline struct nsproxy *droid_lkm_cnn_wrap(unsigned long flags, struct task_struct *tsk, struct user_namespace *user_ns, struct fs_struct *fs);
-DROID_LKM_ENTRY __nocfi noinline int droid_lkm_cn_wrap(unsigned long flags, struct task_struct *tsk);
 DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_unshare(const struct pt_regs *regs);
 DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_reboot(const struct pt_regs *regs);
-DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_clone(const struct pt_regs *regs);
-DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_clone3(const struct pt_regs *regs);
-
 typedef long (*droid_lkm_syscall_fn)(const struct pt_regs *regs);
 
 asmlinkage long __arm64_sys_mq_open(const struct pt_regs *regs);
@@ -306,8 +298,6 @@ static unsigned long *droid_lkm_sys_call_table;
 static unsigned long *droid_lkm_compat_sys_call_table;
 static struct ds_hook droid_lkm_unshare_hook;
 static struct ds_hook droid_lkm_reboot_hook;
-static struct ds_hook droid_lkm_clone_hook;
-static struct ds_hook droid_lkm_clone3_hook;
 
 static int droid_lkm_ipc_attach(struct ds_hook *h, unsigned long *tab, int nr,
 				droid_lkm_syscall_fn fn, const char *sym_name,
@@ -438,8 +428,6 @@ MODULE_PARM_DESC(no_fake_ns, "diagnostic: fake-success unshare() without attachi
 
 static droid_lkm_syscall_fn droid_lkm_orig_unshare;
 static droid_lkm_syscall_fn droid_lkm_orig_reboot;
-static droid_lkm_syscall_fn droid_lkm_orig_clone;
-static droid_lkm_syscall_fn droid_lkm_orig_clone3;
 static atomic_t droid_lkm_slot_inflight = ATOMIC_INIT(0);
 static bool droid_lkm_slot_exiting;
 static DECLARE_WAIT_QUEUE_HEAD(droid_lkm_slot_wq);
@@ -641,19 +629,16 @@ static int droid_lkm_exit_tp_remove(void)
 	return 0;
 }
 
-static void droid_lkm_nsproxy_hold(struct nsproxy *nsp)
+/* copy_ipcs() is a stub on module-owned IPC. Match free_nsproxy's put. */
+static struct nsproxy *droid_lkm_nsproxy_inherit(struct nsproxy *nsp)
 {
-	if (!nsp || !droid_lkm_nsproxy_ipc_ns(nsp) ||
-	    !droid_lkm_ipcns_is_ours(droid_lkm_nsproxy_ipc_ns(nsp)))
-		return;
-	droid_lkm_nsproxy_set_ipc_ns(nsp,
-		droid_lkm_ipcns_get(droid_lkm_nsproxy_ipc_ns(nsp)));
-}
+	struct ipc_namespace *ipc;
 
-static struct nsproxy *droid_lkm_nsproxy_finish(struct nsproxy *nsp, bool hold)
-{
-	if (!IS_ERR_OR_NULL(nsp) && hold)
-		droid_lkm_nsproxy_hold(nsp);
+	if (IS_ERR_OR_NULL(nsp) || droid_lkm_ipcns_is_kernel_owned())
+		return nsp;
+	ipc = droid_lkm_nsproxy_ipc_ns(nsp);
+	if (droid_lkm_ipcns_is_ours(ipc))
+		droid_lkm_ipcns_get(ipc);
 	return nsp;
 }
 
@@ -767,30 +752,6 @@ static DROID_LKM_ENTRY __nocfi noinline void droid_lkm_free_nsproxy_call(struct 
 }
 #endif
 
-/* our own code switches nsproxy too, and has to release what the hook would */
-static __nocfi noinline void droid_lkm_nsproxy_switch(struct task_struct *p,
-						      struct nsproxy *new)
-{
-	void (*fn)(struct task_struct *, struct nsproxy *);
-	bool entered;
-
-	if (READ_ONCE(droid_lkm_free_nsproxy_hook.live)) {
-		if (droid_lkm_ks.switch_task_namespaces)
-			droid_lkm_ks.switch_task_namespaces(p, new);
-		return;
-	}
-
-	fn = READ_ONCE(droid_lkm_switch_orig);
-	if (!fn)
-		fn = droid_lkm_ks.switch_task_namespaces;
-	if (!fn)
-		return;
-	entered = ds_hook_enter(&droid_lkm_switch_hook);
-	droid_lkm_nsproxy_switch_run(p, new, fn);
-	if (entered)
-		ds_hook_leave(&droid_lkm_switch_hook);
-}
-
 static int droid_lkm_nsproxy_release_hooks_install(void)
 {
 	int ret;
@@ -883,28 +844,11 @@ static __nocfi noinline struct nsproxy *droid_lkm_cnn_call(unsigned long flags,
 	return nsp;
 }
 
-static __nocfi noinline struct nsproxy *
-droid_lkm_cnn_orig_direct(unsigned long flags, struct task_struct *tsk,
-			  struct user_namespace *user_ns, struct fs_struct *fs)
-{
-	typeof(droid_lkm_cnn_orig) orig =
-		ds_hook_call_orig(&droid_lkm_cnn_hook, droid_lkm_cnn_orig);
-	struct nsproxy *nsp;
-	bool entered = false;
-
-	if (!orig)
-		return ERR_PTR(-ENOSYS);
-	if (ds_hook_needs_task_guard(&droid_lkm_cnn_hook)) {
-		entered = ds_hook_enter(&droid_lkm_cnn_hook);
-		if (!entered)
-			return ERR_PTR(-ENOMEM);
-	}
-	nsp = orig(flags, tsk, user_ns, fs);
-	if (entered)
-		ds_hook_leave(&droid_lkm_cnn_hook);
-	return nsp;
-}
-
+/*
+ * clone, clone3 and unshare converge here after the kernel validates the
+ * request. copy_creds has already selected the child's user namespace.
+ * Only the new nsproxy is private. Leave the parent and user buffers alone.
+ */
 DROID_LKM_ENTRY __nocfi noinline struct nsproxy *droid_lkm_cnn_wrap(unsigned long flags,
 					     struct task_struct *tsk,
 					     struct user_namespace *user_ns,
@@ -919,13 +863,9 @@ DROID_LKM_ENTRY __nocfi noinline struct nsproxy *droid_lkm_cnn_wrap(unsigned lon
 	struct ipc_namespace *new_ipc = NULL;
 	struct nsproxy *nsp;
 
-	if (!want_pid && !want_ipc)
-		return droid_lkm_nsproxy_finish(
-			droid_lkm_cnn_call(flags, tsk, user_ns, fs), true);
-
-	if (!droid_lkm_gate_allow())
-		return droid_lkm_nsproxy_finish(
-			droid_lkm_cnn_call(flags, tsk, user_ns, fs), true);
+	if ((!want_pid && !want_ipc) || !droid_lkm_gate_allow())
+		return droid_lkm_nsproxy_inherit(
+			droid_lkm_cnn_call(flags, tsk, user_ns, fs));
 
 	if (want_pid) {
 		struct pid_namespace *old;
@@ -976,130 +916,7 @@ DROID_LKM_ENTRY __nocfi noinline struct nsproxy *droid_lkm_cnn_wrap(unsigned lon
 
 	droid_lkm_dbg("nsproxy: flags=0x%lx pid=%d ipc=%d -> %p\n", flags,
 	       (int)want_pid, (int)want_ipc, nsp);
-	return droid_lkm_nsproxy_finish(nsp, !want_ipc);
-}
-
-static int (*droid_lkm_cn_orig)(unsigned long flags, struct task_struct *tsk);
-static struct ds_hook droid_lkm_cn_hook;
-static bool droid_lkm_cn_hooked;
-
-static __nocfi noinline int droid_lkm_cn_call(unsigned long flags,
-				      struct task_struct *tsk)
-{
-	int ret = ds_hook_call_orig(&droid_lkm_cn_hook,
-				    droid_lkm_cn_orig)(flags, tsk);
-
-	ds_hook_leave(&droid_lkm_cn_hook);
-	return ret;
-}
-
-DROID_LKM_ENTRY __nocfi noinline int droid_lkm_cn_wrap(unsigned long flags, struct task_struct *tsk)
-{
-	bool kernel_ipc = droid_lkm_ipcns_is_kernel_owned();
-	bool want_pid = flags & CLONE_NEWPID;
-	bool want_ipc = !kernel_ipc && (flags & CLONE_NEWIPC);
-	unsigned long mask = kernel_ipc ? CLONE_NEWPID :
-					  (CLONE_NEWPID | CLONE_NEWIPC);
-	unsigned long inner = flags & ~mask;
-	struct nsproxy *old_nsp = droid_lkm_task_nsproxy(tsk);
-	struct pid_namespace *new_pid = NULL;
-	struct ipc_namespace *new_ipc = NULL;
-	struct nsproxy *priv;
-	int ret;
-
-	if (!want_pid && !want_ipc) {
-		ret = droid_lkm_cn_call(flags, tsk);
-		if (!ret && !droid_lkm_cnn_hooked &&
-		    droid_lkm_task_nsproxy(tsk) != old_nsp)
-			droid_lkm_nsproxy_hold(droid_lkm_task_nsproxy(tsk));
-		return ret;
-	}
-
-	if (!droid_lkm_ks.switch_task_namespaces) {
-		ret = droid_lkm_cn_call(flags, tsk);
-		if (!ret && !droid_lkm_cnn_hooked &&
-		    droid_lkm_task_nsproxy(tsk) != old_nsp)
-			droid_lkm_nsproxy_hold(droid_lkm_task_nsproxy(tsk));
-		return ret;
-	}
-
-	if (!droid_lkm_gate_allow()) {
-		ret = droid_lkm_cn_call(flags, tsk);
-		if (!ret && !droid_lkm_cnn_hooked &&
-		    droid_lkm_task_nsproxy(tsk) != old_nsp)
-			droid_lkm_nsproxy_hold(droid_lkm_task_nsproxy(tsk));
-		return ret;
-	}
-
-	if ((flags & (CLONE_NEWIPC | CLONE_SYSVSEM)) ==
-	    (CLONE_NEWIPC | CLONE_SYSVSEM))
-		return droid_lkm_cn_call(flags, tsk);
-
-	if (want_pid) {
-		struct pid_namespace *old;
-
-		if (!droid_lkm_task_nsproxy(tsk)) {
-			ds_hook_leave(&droid_lkm_cn_hook);
-			return -EINVAL;
-		}
-		old = droid_lkm_nsproxy_pid_ns_for_children(
-				droid_lkm_task_nsproxy(tsk));
-
-		if (task_active_pid_ns(current) != old) {
-			ds_hook_leave(&droid_lkm_cn_hook);
-			return -EINVAL;
-		}
-		new_pid = droid_lkm_pidns_create(old);
-		if (IS_ERR(new_pid)) {
-			ds_hook_leave(&droid_lkm_cn_hook);
-			return PTR_ERR(new_pid);
-		}
-	}
-
-	if (want_ipc) {
-		new_ipc = droid_lkm_ipcns_create();
-		if (IS_ERR(new_ipc)) {
-			droid_lkm_pidns_put(new_pid);
-			ds_hook_leave(&droid_lkm_cn_hook);
-			return PTR_ERR(new_ipc);
-		}
-	}
-
-	ret = droid_lkm_cn_call(inner, tsk);
-	if (ret) {
-		droid_lkm_pidns_put(new_pid);
-		droid_lkm_ipcns_put(new_ipc);
-		return ret;
-	}
-
-	if (!(inner & DROID_LKM_NS_FLAGS)) {
-		priv = droid_lkm_cnn_orig_direct(0, tsk,
-						 droid_lkm_current_user_ns(),
-						 droid_lkm_task_fs(tsk));
-		if (IS_ERR(priv)) {
-			droid_lkm_pidns_put(new_pid);
-			droid_lkm_ipcns_put(new_ipc);
-			return PTR_ERR(priv);
-		}
-		droid_lkm_nsproxy_switch(tsk, priv);
-	}
-
-	if (want_pid)
-		droid_lkm_nsproxy_set_pid_ns_for_children(
-			droid_lkm_task_nsproxy(tsk), new_pid);
-	if (want_ipc) {
-		struct nsproxy *cur_nsp = droid_lkm_task_nsproxy(tsk);
-
-		if ((inner & DROID_LKM_NS_FLAGS) && droid_lkm_cnn_hooked)
-			droid_lkm_nsproxy_drop(droid_lkm_nsproxy_ipc_ns(cur_nsp));
-		droid_lkm_nsproxy_set_ipc_ns(cur_nsp, new_ipc);
-	} else if (!(inner & DROID_LKM_NS_FLAGS) || !droid_lkm_cnn_hooked) {
-		droid_lkm_nsproxy_hold(droid_lkm_task_nsproxy(tsk));
-	}
-
-	droid_lkm_dbg("clone ns: flags=0x%lx pid=%d ipc=%d -> %p\n", flags,
-	       (int)want_pid, (int)want_ipc, droid_lkm_task_nsproxy(tsk));
-	return 0;
+	return want_ipc ? nsp : droid_lkm_nsproxy_inherit(nsp);
 }
 
 /* a resolved function has to sit inside the kernel image, the same range the
@@ -1322,265 +1139,6 @@ static int droid_lkm_nsproxy_hook_install(void)
 	return 0;
 }
 
-struct droid_lkm_clone_args3 {
-	unsigned long long flags, pidfd, child_tid, parent_tid;
-	unsigned long long exit_signal, stack, stack_size, tls;
-	unsigned long long set_tid, set_tid_size, cgroup;
-};
-
-struct droid_lkm_clone_ctx {
-	struct nsproxy *old_nsp;
-	struct nsproxy *priv;
-	struct pid_namespace *new_pid;
-};
-
-__nocfi noinline int droid_lkm_clone_ctx_enter(unsigned long flags,
-				      struct droid_lkm_clone_ctx *ctx)
-{
-	bool want_pid = flags & CLONE_NEWPID;
-	bool want_ipc = !droid_lkm_ipcns_is_kernel_owned() &&
-			(flags & CLONE_NEWIPC);
-	struct nsproxy *old_nsp = droid_lkm_task_nsproxy(current);
-	struct pid_namespace *save_pid;
-	struct pid_namespace *new_pid = NULL;
-	struct ipc_namespace *new_ipc = NULL;
-	int err;
-
-	memset(ctx, 0, sizeof(*ctx));
-	if (!old_nsp)
-		return -EINVAL;
-
-	save_pid = droid_lkm_nsproxy_pid_ns_for_children(old_nsp);
-
-	if (want_pid) {
-		if (task_active_pid_ns(current) != save_pid)
-			return -EINVAL;
-		new_pid = droid_lkm_pidns_create(save_pid);
-		if (IS_ERR(new_pid))
-			return PTR_ERR(new_pid);
-	}
-
-	if (want_ipc) {
-		new_ipc = droid_lkm_ipcns_create();
-		if (IS_ERR(new_ipc)) {
-			err = PTR_ERR(new_ipc);
-			goto err_pid;
-		}
-	}
-
-	ctx->priv = droid_lkm_cnn_orig_direct(0, current,
-					      droid_lkm_current_user_ns(),
-					      droid_lkm_task_fs(current));
-	if (IS_ERR(ctx->priv)) {
-		err = PTR_ERR(ctx->priv);
-		ctx->priv = NULL;
-		goto err_ipc;
-	}
-
-	if (want_pid)
-		droid_lkm_nsproxy_set_pid_ns_for_children(ctx->priv, new_pid);
-	if (want_ipc)
-		droid_lkm_nsproxy_set_ipc_ns(ctx->priv, new_ipc);
-	else
-		droid_lkm_nsproxy_hold(ctx->priv);
-
-	/*
-	 * Pin the parent's original nsproxy across the temporary swap so
-	 * ctx_leave() restores it directly without allocating a new nsproxy
-	 * (infallible under OOM and preserves exact original namespaces).
-	 */
-	get_nsproxy(old_nsp);
-	ctx->old_nsp = old_nsp;
-	ctx->new_pid = new_pid;
-	droid_lkm_nsproxy_switch(current, ctx->priv);
-	return 0;
-
-err_ipc:
-	droid_lkm_ipcns_put(new_ipc);
-err_pid:
-	droid_lkm_pidns_put(new_pid);
-	return err;
-}
-
-__nocfi noinline void droid_lkm_clone_ctx_leave(struct droid_lkm_clone_ctx *ctx,
-						bool failed)
-{
-	if (!ctx->priv)
-		return;
-
-	droid_lkm_nsproxy_switch(current, ctx->old_nsp);
-	if (failed && ctx->new_pid)
-		droid_lkm_pidns_put(ctx->new_pid);
-	else if (!failed)
-		droid_lkm_keepalive_pin();
-	ctx->old_nsp = NULL;
-	ctx->priv = NULL;
-	ctx->new_pid = NULL;
-}
-
-static int droid_lkm_clone_ns_check(unsigned long flags)
-{
-	if ((flags & CLONE_THREAD) && (flags & (CLONE_NEWUSER | CLONE_NEWPID)))
-		return -EINVAL;
-	if ((flags & (CLONE_NEWIPC | CLONE_SYSVSEM)) ==
-	    (CLONE_NEWIPC | CLONE_SYSVSEM))
-		return -EINVAL;
-	return 0;
-}
-
-static unsigned long droid_lkm_clone_ns_mask(void)
-{
-	return droid_lkm_ipcns_is_kernel_owned() ? CLONE_NEWPID :
-						   (CLONE_NEWPID | CLONE_NEWIPC);
-}
-
-static __nocfi noinline bool droid_lkm_clone_ns_ready(unsigned long flags)
-{
-	return (flags & droid_lkm_clone_ns_mask()) && droid_lkm_cnn_hooked &&
-	       droid_lkm_ks.switch_task_namespaces && droid_lkm_gate_allow();
-}
-
-DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_clone(const struct pt_regs *regs)
-{
-	struct droid_lkm_clone_ctx ctx;
-	struct pt_regs tmp;
-	unsigned long flags = regs->regs[0];
-	long ret;
-
-	if (!droid_lkm_clone_ns_ready(flags))
-		return ds_hook_call_orig(&droid_lkm_clone_hook,
-					 droid_lkm_orig_clone)(regs);
-	ret = droid_lkm_clone_ns_check(flags);
-	if (ret)
-		return ret;
-
-	atomic_inc(&droid_lkm_slot_inflight);
-	ret = droid_lkm_clone_ctx_enter(flags, &ctx);
-	if (ret) {
-		droid_lkm_slot_inflight_put();
-		return ret;
-	}
-
-	tmp = *regs;
-	tmp.regs[0] = flags & ~droid_lkm_clone_ns_mask();
-	ret = ds_hook_call_orig(&droid_lkm_clone_hook,
-				droid_lkm_orig_clone)(&tmp);
-
-	droid_lkm_clone_ctx_leave(&ctx, ret < 0);
-	droid_lkm_slot_inflight_put();
-	return ret;
-}
-
-DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_clone3(const struct pt_regs *regs)
-{
-	void __user *uargs = (void __user *)regs->regs[0];
-	size_t usize = (size_t)regs->regs[1];
-	struct droid_lkm_clone_args3 ua, ua2;
-	struct droid_lkm_clone_ctx ctx;
-	unsigned long flags;
-	size_t n;
-	long ret;
-
-	if (!uargs || usize < sizeof(unsigned long long))
-		return ds_hook_call_orig(&droid_lkm_clone3_hook,
-					 droid_lkm_orig_clone3)(regs);
-
-	n = usize < sizeof(ua) ? usize : sizeof(ua);
-	memset(&ua, 0, sizeof(ua));
-	if (copy_from_user(&ua, uargs, n))
-		return ds_hook_call_orig(&droid_lkm_clone3_hook,
-					 droid_lkm_orig_clone3)(regs);
-
-	flags = ua.flags;
-	if (!droid_lkm_clone_ns_ready(flags))
-		return ds_hook_call_orig(&droid_lkm_clone3_hook,
-					 droid_lkm_orig_clone3)(regs);
-	ret = droid_lkm_clone_ns_check(flags);
-	if (ret)
-		return ret;
-
-	atomic_inc(&droid_lkm_slot_inflight);
-	ret = droid_lkm_clone_ctx_enter(flags, &ctx);
-	if (ret) {
-		droid_lkm_slot_inflight_put();
-		return ret;
-	}
-
-	ua2 = ua;
-	ua2.flags = flags & ~droid_lkm_clone_ns_mask();
-	if (copy_to_user(uargs, &ua2, n)) {
-		droid_lkm_clone_ctx_leave(&ctx, true);
-		droid_lkm_slot_inflight_put();
-		return -EFAULT;
-	}
-
-	ret = ds_hook_call_orig(&droid_lkm_clone3_hook,
-				droid_lkm_orig_clone3)(regs);
-	(void)copy_to_user(uargs, &ua, n);
-
-	droid_lkm_clone_ctx_leave(&ctx, ret < 0);
-	droid_lkm_slot_inflight_put();
-	return ret;
-}
-
-static int droid_lkm_clone_slot_install(void)
-{
-	void **clone_slot = droid_lkm_sys_call_table ?
-		(void **)&droid_lkm_sys_call_table[__NR_clone] : NULL;
-	void **clone3_slot = droid_lkm_sys_call_table ?
-		(void **)&droid_lkm_sys_call_table[__NR_clone3] : NULL;
-	int ret;
-
-	ret = ds_hook_install_slot_guard(&droid_lkm_clone_hook, clone_slot,
-					 droid_lkm_sys_clone,
-					 "__arm64_sys_clone",
-					 "droid_lkm_sys_clone",
-					 DS_HOOK_GUARD_CALLER,
-					 (void **)&droid_lkm_orig_clone);
-	if (ret) {
-		droid_lkm_warn("cannot hook clone slot: %d\n", ret);
-		return ret;
-	}
-
-	ret = ds_hook_install_slot_guard(&droid_lkm_clone3_hook, clone3_slot,
-					 droid_lkm_sys_clone3,
-					 "__arm64_sys_clone3",
-					 "droid_lkm_sys_clone3",
-					 DS_HOOK_GUARD_CALLER,
-					 (void **)&droid_lkm_orig_clone3);
-	if (ret) {
-		droid_lkm_warn("cannot hook clone3 slot: %d\n", ret);
-		if (!ds_hook_remove(&droid_lkm_clone_hook)) {
-			WRITE_ONCE(droid_lkm_orig_clone, NULL);
-		}
-		return ret;
-	}
-
-	droid_lkm_info("clone hooks installed: clone=%s clone3=%s\n",
-		       ds_hook_route_name(droid_lkm_clone_hook.route),
-		       ds_hook_route_name(droid_lkm_clone3_hook.route));
-	return 0;
-}
-
-static int droid_lkm_copy_namespaces_hook_install(void)
-{
-	int ret = ds_hook_install_critical_guard(&droid_lkm_cn_hook,
-						 "copy_namespaces",
-						 "droid_lkm_cn_wrap",
-						 DS_HOOK_GUARD_CALLER,
-						 (void **)&droid_lkm_cn_orig);
-
-	if (ret) {
-		droid_lkm_warn("copy_namespaces hook unavailable (%d)\n", ret);
-		return ret;
-	}
-
-	droid_lkm_cn_hooked = true;
-	droid_lkm_info("ns hook: copy_namespaces 0x%016lx wrapped (orig=0x%016lx)\n",
-		droid_lkm_cn_hook.addr, droid_lkm_cn_hook.orig);
-	return 0;
-}
-
 static struct sc_cfg droid_lkm_sc_cfg;
 static const struct sc_layout droid_lkm_sc_layout = {
 	.resolve = droid_lkm_sc_resolve,
@@ -1665,13 +1223,11 @@ int droid_lkm_slot_init(void)
 	if (!droid_lkm_text_patch_ready())
 		droid_lkm_info("text patch path unavailable, function hooks take the kprobe route\n");
 	droid_lkm_nsproxy_hook_install();
-	droid_lkm_copy_namespaces_hook_install();
 	if (droid_lkm_nsproxy_release_hooks_install()) {
 		droid_lkm_err("nsproxy release hooks unavailable, refusing load\n");
 		droid_lkm_slot_exit();
 		return -ENODATA;
 	}
-	droid_lkm_clone_slot_install();
 
 	droid_lkm_info("syscall hooks installed: unshare=%s reboot=%s\n",
 		       ds_hook_route_name(droid_lkm_unshare_hook.route),
@@ -1690,10 +1246,7 @@ void droid_lkm_slot_exit(void)
 	WRITE_ONCE(droid_lkm_slot_exiting, true);
 	smp_mb();
 
-	/*
-	 * Stop syscall entry points first and wait for sleeping callers
-	 * (e.g. CLONE_VFORK / unshare) before removing namespace hooks.
-	 */
+	/* Drain unshare before removing the namespace hooks it relies on. */
 	for (i = 0; i < ARRAY_SIZE(droid_lkm_ipc_slots); i++) {
 		const struct droid_lkm_ipc_slot *s = &droid_lkm_ipc_slots[i];
 
@@ -1709,12 +1262,6 @@ void droid_lkm_slot_exit(void)
 		}
 	}
 
-	if (droid_lkm_clone3_hook.live) {
-		(void)ds_hook_remove(&droid_lkm_clone3_hook);
-	}
-	if (droid_lkm_clone_hook.live) {
-		(void)ds_hook_remove(&droid_lkm_clone_hook);
-	}
 	if (droid_lkm_reboot_hook.live) {
 		(void)ds_hook_remove(&droid_lkm_reboot_hook);
 	}
@@ -1723,8 +1270,6 @@ void droid_lkm_slot_exit(void)
 	}
 
 	wait_event(droid_lkm_slot_wq, !atomic_read(&droid_lkm_slot_inflight));
-	WRITE_ONCE(droid_lkm_orig_clone3, NULL);
-	WRITE_ONCE(droid_lkm_orig_clone, NULL);
 	WRITE_ONCE(droid_lkm_orig_reboot, NULL);
 	WRITE_ONCE(droid_lkm_orig_unshare, NULL);
 
@@ -1761,12 +1306,6 @@ void droid_lkm_slot_exit(void)
 			droid_lkm_cnn_hooked = false;
 		}
 	}
-	if (droid_lkm_cn_hooked) {
-		if (!ds_hook_remove(&droid_lkm_cn_hook)) {
-			WRITE_ONCE(droid_lkm_cn_orig, NULL);
-			droid_lkm_cn_hooked = false;
-		}
-	}
 
 	sc_exit();
 }
@@ -1779,8 +1318,7 @@ bool droid_lkm_slot_ready(void)
 
 bool droid_lkm_slot_clone_ready(void)
 {
-	return READ_ONCE(droid_lkm_clone_hook.live) &&
-	       READ_ONCE(droid_lkm_clone3_hook.live);
+	return READ_ONCE(droid_lkm_cnn_hook.live);
 }
 
 bool droid_lkm_slot_gate_enabled(void)
