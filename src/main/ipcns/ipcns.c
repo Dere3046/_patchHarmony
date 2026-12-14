@@ -32,6 +32,7 @@
 #include "ipc_sysctl.h"
 #include "ipc_mqueue_compat.h"
 #include "ds_nsops.h"
+#include "ds_proc.h"
 #include "ipc_util.h"
 
 /*
@@ -184,6 +185,30 @@ static void droid_lkm_ipcns_destroy_ids(struct ipc_namespace *ns)
 	}
 }
 
+static struct user_namespace *
+droid_lkm_ipcns_detach_user_ns(struct ipc_namespace *ns)
+{
+	struct user_namespace **field;
+	struct user_namespace *cur, *old_uns;
+	struct user_namespace *init_uns = droid_lkm_ks.init_user_ns;
+
+	if (!ns)
+		return NULL;
+	if (droid_lkm_ipcns_kernel_owned &&
+	    (IS_ENABLED(CONFIG_USER_NS) ||
+	     !droid_lkm_layout_ok(DROID_LKM_F_IPC_NS_USER_NS)))
+		return NULL;
+
+	field = (struct user_namespace **)droid_lkm_ipcns_field(
+		ns, DROID_LKM_F_IPC_NS_USER_NS);
+	cur = READ_ONCE(*field);
+	if (!cur || cur == init_uns)
+		return NULL;
+
+	old_uns = xchg(field, init_uns);
+	return (old_uns && old_uns != init_uns) ? old_uns : NULL;
+}
+
 static void ipcns_init_ids(struct ipc_namespace *ns)
 {
 	if (droid_lkm_caps.sysvipc.owner != DROID_LKM_MODULE) {
@@ -246,10 +271,13 @@ static int ipcns_track(struct droid_lkm_ipcns_entry *e, struct ipc_namespace *ns
 static void ipcns_release(struct droid_lkm_ipcns_entry *e)
 {
 	struct ipc_namespace *ns = e->ns;
+	struct user_namespace *owner;
 
 	if (droid_lkm_ipcns_kernel_owned) {
 		ipcns_release_state(ns);
+		owner = droid_lkm_ipcns_detach_user_ns(ns);
 		droid_lkm_put_ipcns_call(ns);
+		droid_lkm_userns_drop(owner);
 		kfree(e);
 	} else {
 		ds_free_ipc_ns(ns);
@@ -294,7 +322,8 @@ static void ipcns_retire_locked(struct droid_lkm_ipcns_entry *e)
 	}
 }
 
-static int droid_lkm_ipcns_adopt_kernel(struct ipc_namespace *ns)
+static int droid_lkm_ipcns_adopt_kernel(struct ipc_namespace *ns,
+					struct user_namespace *user_ns)
 {
 	struct droid_lkm_ipcns_entry *e;
 	int err;
@@ -304,6 +333,14 @@ static int droid_lkm_ipcns_adopt_kernel(struct ipc_namespace *ns)
 		return -ENOMEM;
 	}
 
+	/* A kernel with real user namespaces owns its own get/put pair. */
+	if (!IS_ENABLED(CONFIG_USER_NS) &&
+	    droid_lkm_layout_ok(DROID_LKM_F_IPC_NS_USER_NS)) {
+		if (!user_ns || user_ns == droid_lkm_ks.init_user_ns)
+			user_ns = droid_lkm_task_cred(current)->user_ns;
+		if (user_ns && user_ns != droid_lkm_ks.init_user_ns)
+			droid_lkm_ipcns_set_user_ns(ns, droid_lkm_userns_hold(user_ns));
+	}
 	droid_lkm_ipcns_trace("adopt", ns);
 	err = ipcns_init_state(ns);
 	if (err) {
@@ -319,6 +356,7 @@ static int droid_lkm_ipcns_adopt_kernel(struct ipc_namespace *ns)
 	droid_lkm_put_ipcns_call(ns);
 out_state:
 	ipcns_release_state(ns);
+	droid_lkm_userns_drop(droid_lkm_ipcns_detach_user_ns(ns));
 	kfree(e);
 	return err;
 }
@@ -375,7 +413,7 @@ droid_lkm_copy_ipcs_wrap(unsigned long flags, struct user_namespace *user_ns,
 	if (!(flags & CLONE_NEWIPC) || IS_ERR(ns))
 		return ns;
 
-	err = droid_lkm_ipcns_adopt_kernel(ns);
+	err = droid_lkm_ipcns_adopt_kernel(ns, user_ns);
 	if (err) {
 		droid_lkm_put_ipcns_call(ns);
 		return ERR_PTR(err);
@@ -414,10 +452,12 @@ droid_lkm_ipcns_ops_put_wrap(struct ns_common *ns)
 	droid_lkm_ipcns_maybe_retire(ipc);
 }
 
-__nocfi noinline struct ipc_namespace *droid_lkm_ipcns_create(void)
+__nocfi noinline struct ipc_namespace *
+droid_lkm_ipcns_create_for(struct user_namespace *user_ns)
 {
 	struct droid_lkm_local_ipcns *local;
 	struct ipc_namespace *ns;
+	struct user_namespace *want_uns;
 	int err;
 
 	// kernel creates via copy_ipcs hook
@@ -436,9 +476,11 @@ __nocfi noinline struct ipc_namespace *droid_lkm_ipcns_create(void)
 
 	droid_lkm_ns_set_ops(&ns->ns, &droid_lkm_ipcns_ops, CLONE_NEWIPC);
 	refcount_set(droid_lkm_ipcns_refcount(ns), 1);
-	/* same ownership rule as the fake pid namespace, see droid_lkm_pidns_create */
-	droid_lkm_ipcns_set_user_ns(ns, droid_lkm_task_cred(current)->user_ns);
-	droid_lkm_get_user_ns(droid_lkm_ipcns_user_ns(ns));
+	want_uns = (user_ns && user_ns != droid_lkm_ks.init_user_ns) ?
+			   user_ns :
+			   droid_lkm_task_cred(current)->user_ns;
+	/* Hold a real ref on fake user_ns when droid_lkm_misc is active */
+	droid_lkm_ipcns_set_user_ns(ns, droid_lkm_userns_hold(want_uns));
 	droid_lkm_ipcns_trace("create", ns);
 	droid_lkm_ns_ptr(ns, DROID_LKM_F_IPC_NS_UCOUNTS, struct ucounts) = NULL;
 
@@ -461,6 +503,11 @@ out_free:
 	return ERR_PTR(err);
 }
 
+struct ipc_namespace *droid_lkm_ipcns_create(void)
+{
+	return droid_lkm_ipcns_create_for(NULL);
+}
+
 static __nocfi noinline void ds_free_ipc_ns(struct ipc_namespace *ns)
 {
 	if (!ns)
@@ -469,8 +516,7 @@ static __nocfi noinline void ds_free_ipc_ns(struct ipc_namespace *ns)
 	droid_lkm_dbg("ipcns %p released\n", ns);
 
 	ipcns_release_state(ns);
-	if (droid_lkm_ipcns_user_ns(ns))
-		put_user_ns(droid_lkm_ipcns_user_ns(ns));
+	droid_lkm_userns_drop(droid_lkm_ipcns_detach_user_ns(ns));
 	if (ns->ns.inum)
 		droid_lkm_ks.proc_free_inum(ns->ns.inum);
 	kfree(container_of(ns, struct droid_lkm_local_ipcns, ns));
@@ -779,12 +825,13 @@ int droid_lkm_ipcns_init(void)
 			    ops_copy.name &&
 			    !safe_read(name_buf, ops_copy.name, 4) &&
 			    !memcmp(name_buf, "ipc", 3) && ops_copy.put &&
-			    ds_hook_install_slot(
+			    ds_hook_install_slot_guard(
 				    &droid_lkm_ipcns_ops_put_hook,
 				    (void **)&kops->put,
 				    droid_lkm_ipcns_ops_put_wrap,
 				    "ipcns_put",
 				    "droid_lkm_ipcns_ops_put_wrap",
+				    DS_HOOK_GUARD_CALLER,
 				    (void **)&droid_lkm_ipcns_ops_put_orig)) {
 				droid_lkm_warn("ipcns_operations.put slot hook unavailable, relying on put_ipc_ns\n");
 			}

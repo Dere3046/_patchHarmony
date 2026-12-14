@@ -19,7 +19,10 @@ int droid_lkm_ipcns_init(void);
 void droid_lkm_ipcns_exit(void);
 
 
+struct user_namespace;
+
 struct ipc_namespace *droid_lkm_ipcns_create(void);
+struct ipc_namespace *droid_lkm_ipcns_create_for(struct user_namespace *user_ns);
 
 struct ipc_namespace *droid_lkm_ipcns_get(struct ipc_namespace *ns);
 struct ipc_namespace *droid_lkm_ipcns_get_not_zero(struct ipc_namespace *ns);
