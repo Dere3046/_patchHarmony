@@ -8,6 +8,7 @@ on:
       - 'src/main/pidns/**'
       - 'Makefile'
       - 'deps.lst'
+      - '.sdk-version'
       - 'scripts/fetch-deps.sh'
       - '.github/workflows/native.yml'
 
@@ -43,11 +44,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Fetch deps
-        env:
-          KMSDK_TOKEN: ${{ secrets.KMSDK_TOKEN }}
-        run: |
-          git config --global url."https://x-access-token:${KMSDK_TOKEN}@github.com/".insteadOf "git@github.com:"
-          scripts/fetch-deps.sh
+        run: scripts/fetch-deps.sh
 
       - name: Build native ${{ matrix.kmi }}
         run: |
