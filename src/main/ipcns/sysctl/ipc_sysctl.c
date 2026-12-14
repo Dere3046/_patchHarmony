@@ -334,7 +334,7 @@ static __nocfi noinline int droid_lkm_ipc_permissions(struct ctl_table_header *h
 
 	droid_lkm_ipc_set_ownership(head, &ns_root_uid, &ns_root_gid);
 
-	if (uid_eq(current_euid(), ns_root_uid))
+	if (uid_eq(droid_lkm_current_cred()->euid, ns_root_uid))
 		mode >>= 6;
 	else if (droid_lkm_in_egroup_p_fn &&
 		 droid_lkm_in_egroup_p_fn(ns_root_gid))

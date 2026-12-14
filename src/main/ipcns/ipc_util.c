@@ -348,8 +348,7 @@ static inline int ipc_idr_alloc(struct ipc_ids *ids, struct kern_ipc_perm *new)
  */
 int ipc_addid(struct ipc_ids *ids, struct kern_ipc_perm *new, int limit)
 {
-	kuid_t euid;
-	kgid_t egid;
+	const struct cred *cred;
 	int idx;
 
 	/* 1) Initialize the refcount so that ipc_rcu_putref works */
@@ -367,9 +366,9 @@ int ipc_addid(struct ipc_ids *ids, struct kern_ipc_perm *new, int limit)
 	rcu_read_lock();
 	spin_lock(&new->lock);
 
-	current_euid_egid(&euid, &egid);
-	new->cuid = new->uid = euid;
-	new->gid = new->cgid = egid;
+	cred = droid_lkm_current_cred();
+	new->cuid = new->uid = cred->euid;
+	new->gid = new->cgid = cred->egid;
 
 	new->deleted = false;
 
@@ -598,7 +597,7 @@ void ipc_rcu_putref(struct kern_ipc_perm *ptr,
  */
 int ipcperms(struct ipc_namespace *ns, struct kern_ipc_perm *ipcp, short flag)
 {
-	kuid_t euid = current_euid();
+	kuid_t euid = droid_lkm_current_cred()->euid;
 	int requested_mode, granted_mode;
 
 	audit_ipc_obj(ipcp);
@@ -784,7 +783,7 @@ struct kern_ipc_perm *ipcctl_obtain_check(struct ipc_namespace *ns,
 		audit_ipc_set_perm(extra_perm, perm->uid,
 				   perm->gid, perm->mode);
 
-	euid = current_euid();
+	euid = droid_lkm_current_cred()->euid;
 	if (uid_eq(euid, ipcp->cuid) || uid_eq(euid, ipcp->uid)  ||
 	    ns_capable(droid_lkm_ipcns_user_ns(ns), CAP_SYS_ADMIN))
 		return ipcp; /* successful lookup */

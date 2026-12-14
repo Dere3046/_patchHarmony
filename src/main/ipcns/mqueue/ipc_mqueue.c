@@ -168,7 +168,7 @@ struct mqueue_inode_info {
 
 	struct sigevent notify;
 	struct pid *notify_owner;
-	u32 notify_self_exec_id;
+	u64 notify_self_exec_id;
 	struct user_namespace *notify_user_ns;
 	struct ucounts *ucounts;	/* user who created, for accounting */
 	struct sock *notify_sock;
@@ -325,8 +325,8 @@ static __nocfi noinline struct inode *mqueue_get_inode(struct super_block *sb,
 
 	inode->i_ino = get_next_ino();
 	inode->i_mode = mode;
-	inode->i_uid = current_fsuid();
-	inode->i_gid = current_fsgid();
+	inode->i_uid = droid_lkm_current_cred()->fsuid;
+	inode->i_gid = droid_lkm_current_cred()->fsgid;
 	droid_lkm_mq_inode_init_ts(inode);
 
 	if (S_ISREG(mode)) {
@@ -848,7 +848,7 @@ static __nocfi noinline void __do_notify(struct mqueue_inode_info *info)
 			sig_i.si_pid = task_tgid_nr_ns(current,
 						ns_of_pid(info->notify_owner));
 			sig_i.si_uid = from_kuid_munged(info->notify_user_ns,
-						current_uid());
+						droid_lkm_current_cred()->uid);
 			/*
 			 * We can't use kill_pid_info(), this signal should
 			 * bypass check_kill_permission(). It is from kernel
@@ -857,8 +857,8 @@ static __nocfi noinline void __do_notify(struct mqueue_inode_info *info)
 			 * signals to programs that don't expect them.
 			 */
 			task = pid_task(info->notify_owner, PIDTYPE_TGID);
-			if (task && task->self_exec_id ==
-						info->notify_self_exec_id) {
+			if (task && droid_lkm_task_self_exec_id(task) ==
+			    info->notify_self_exec_id) {
 				do_send_sig_info(info->notify.sigev_signo,
 						&sig_i, task, PIDTYPE_TGID);
 			}
@@ -1448,6 +1448,11 @@ static __nocfi noinline int do_mq_notify(mqd_t mqdes, const struct sigevent *not
 			!valid_signal(notification->sigev_signo)) {
 			return -EINVAL;
 		}
+		/* without a verified exec ID we cannot safely deliver a signal */
+		if (notification->sigev_notify == SIGEV_SIGNAL &&
+		    !droid_lkm_layout_ok(DROID_LKM_F_TASK_SELF_EXEC_ID)) {
+			return -EOPNOTSUPP;
+		}
 		if (notification->sigev_notify == SIGEV_THREAD) {
 			long timeo;
 
@@ -1533,7 +1538,7 @@ retry:
 			info->notify.sigev_signo = notification->sigev_signo;
 			info->notify.sigev_value = notification->sigev_value;
 			info->notify.sigev_notify = SIGEV_SIGNAL;
-			info->notify_self_exec_id = current->self_exec_id;
+			info->notify_self_exec_id = droid_lkm_task_self_exec_id(current);
 			break;
 		}
 

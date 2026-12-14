@@ -554,7 +554,6 @@ struct user_namespace *droid_lkm_get_user_ns(struct user_namespace *ns);
 	X(seq_lseek, "seq_lseek") \
 	X(seq_vprintf, "seq_vprintf") \
 	X(seq_write, "seq_write") \
-	X(find_vma, "find_vma") \
 	X(get_unused_fd_flags, "get_unused_fd_flags") \
 	X(put_unused_fd, "put_unused_fd") \
 	X(fd_install, "fd_install") \

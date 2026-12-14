@@ -5,7 +5,6 @@
 
 #include <linux/kernel.h>
 #include <linux/moduleparam.h>
-#include <linux/utsname.h>
 #include <linux/user_namespace.h>
 #include <asm/unistd.h>
 /* only for testing the module owned branch on a kernel that has the ipc subsystem */
@@ -164,9 +163,13 @@ static void droid_lkm_caps_classify(void)
 static unsigned int droid_lkm_caps_parse_version(void)
 {
 	unsigned int major = 0, minor = 0, patch = 0;
+	const char *banner = (const char *)droid_lkm_sym("linux_banner");
 
-	if (sscanf(utsname()->release, "%u.%u.%u", &major, &minor, &patch) < 2)
+	/* utsname() reads current->nsproxy using this module's task_struct layout */
+	if (!banner || sscanf(banner, "Linux version %u.%u.%u",
+			      &major, &minor, &patch) < 2) {
 		return 0;
+	}
 	return DROID_LKM_VERSION(major, minor, patch);
 }
 

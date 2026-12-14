@@ -235,11 +235,16 @@ typeof(&get_compat_sigevent) droid_lkm_p_get_compat_sigevent;
 __nocfi noinline struct ucounts *droid_lkm_mq_ucounts_get(void)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
+	struct ucounts *ucounts = droid_lkm_current_cred()->ucounts;
+
+	if (!ucounts) {
+		return NULL;
+	}
 	if (droid_lkm_ks.ucounts_get)
-		return droid_lkm_ks.ucounts_get(current_ucounts());
+		return droid_lkm_ks.ucounts_get(ucounts);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
 	/* 6.18 keeps it as an inline over rcuref_get, compile the same body in */
-	return get_ucounts(current_ucounts());
+	return get_ucounts(ucounts);
 #else
 	return NULL;
 #endif
