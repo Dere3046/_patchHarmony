@@ -25,14 +25,13 @@
  * and which becomes the superblock's s_user_ns. Both are given the container's
  * own namespace.
  *
- * struct mnt_namespace is private to fs/mount.h and not part of a module build,
- * so that one field is located at runtime: the namespace is identified through
- * ns_common, the value to search for comes from the kernel's own mntns_owner()
- * accessor, and a write is only kept when that accessor reads it back. struct
- * fs_context is public and is written directly.
+ * The namespace and owner fields are located through Type_info.
  */
 
 #include <linux/sched.h>
+#include <linux/hashtable.h>
+#include <linux/idr.h>
+#include <linux/slab.h>
 #include <linux/cred.h>
 #include <linux/err.h>
 #include <linux/fs.h>
@@ -42,37 +41,73 @@
 #include <linux/nsproxy.h>
 #include <linux/proc_ns.h>
 #include <linux/user_namespace.h>
+#include <net/net_namespace.h>
 
 #include "misc.h"
+#include "misc_layout.h"
 #include "misc_ksym.h"
 #include "misc_proc.h"
 #include "userns.h"
-#include "hk_inline.h"
-
-/* last offset of struct mnt_namespace that can still hold its owner */
-#define DROID_LKM_USERNS_MNT_SCAN 128
+#include "ds_hook.h"
 /* how far above the text base a resolved callback is allowed to sit */
 #define DROID_LKM_USERNS_TEXT_WIN (64UL << 20)
 
 typedef struct user_namespace *(*droid_lkm_userns_owner_t)(struct ns_common *ns);
 
+struct uts_namespace;
+struct cgroup_namespace;
+struct time_namespace;
+
 struct user_namespace *droid_lkm_userns_init_uns;
 
-static struct hk_inline droid_lkm_userns_copymntns_hook;
-static struct hk_inline droid_lkm_userns_fsctx_hook;
+/*
+ * Immortal non-init tombstone written into net->user_ns during pernet .exit.
+ *
+ * setup_net() writes net->user_ns = user_ns BEFORE running pernet_list .init,
+ * so built-in uevent_net_init() skips list_add_tail(&ue_sk->list, ...) when
+ * net->user_ns != &init_user_ns.  During reverse-order cleanup_net(), our
+ * module pernet_ops.exit runs BEFORE uevent_net_exit().  Swapping net->user_ns
+ * to &droid_lkm_userns_dead_uns (immortal static storage) keeps the invariant
+ * net->user_ns != &init_user_ns
+ * across uevent_net_exit() while dropping the fake userns ref with zero UAF.
+ */
+static struct user_namespace droid_lkm_userns_dead_uns;
+
+static struct ds_hook droid_lkm_userns_copymntns_hook;
+static struct ds_hook droid_lkm_userns_fsctx_hook;
+static struct ds_hook droid_lkm_userns_copyuts_hook;
+static struct ds_hook droid_lkm_userns_copycgroup_hook;
+static struct ds_hook droid_lkm_userns_copytime_hook;
+
+static bool droid_lkm_userns_pernet_registered;
+
 static struct mnt_namespace *(*droid_lkm_userns_copymntns_orig)(
 		unsigned long flags, struct mnt_namespace *ns,
 		struct user_namespace *user_ns, struct fs_struct *new_fs);
 static struct fs_context *(*droid_lkm_userns_fsctx_orig)(
 		struct file_system_type *type, unsigned int sb_flags);
-static const struct proc_ns_operations *droid_lkm_userns_mnt_ops;
+static struct uts_namespace *(*droid_lkm_userns_copyuts_orig)(
+		unsigned long flags, struct user_namespace *user_ns,
+		struct uts_namespace *old_ns);
+static struct cgroup_namespace *(*droid_lkm_userns_copycgroup_orig)(
+		unsigned long flags, struct user_namespace *user_ns,
+		struct cgroup_namespace *old_ns);
+static struct time_namespace *(*droid_lkm_userns_copytime_orig)(
+		unsigned long flags, struct user_namespace *user_ns,
+		struct time_namespace *old_ns);
+
 static droid_lkm_userns_owner_t droid_lkm_userns_mnt_owner;
-static unsigned int droid_lkm_userns_mnt_off;
+
+static unsigned long droid_lkm_userns_kernel_base;
 
 static bool droid_lkm_userns_is_text(unsigned long addr)
 {
-	return addr >= kernel_base && addr - kernel_base < DROID_LKM_USERNS_TEXT_WIN &&
-	       !(addr & (sizeof(void *) - 1));
+	if (droid_lkm_userns_kernel_base)
+		return addr >= droid_lkm_userns_kernel_base &&
+		       addr - droid_lkm_userns_kernel_base < DROID_LKM_USERNS_TEXT_WIN &&
+		       !(addr & (sizeof(u32) - 1));
+
+	return addr >= 0xffff000000000000UL && !(addr & (sizeof(u32) - 1));
 }
 
 /*
@@ -91,117 +126,363 @@ static int droid_lkm_userns_mnt_ops_resolve(void)
 		return -ENOENT;
 	}
 
-	if (safe_read(&ops, (void *)addr, sizeof(ops)))
+	if (safe_read(&ops, (void *)addr, sizeof(ops))) {
+		droid_lkm_misc_warn("mntns_operations safe_read failed\n");
 		return -EFAULT;
+	}
 
-	if (!ops.name || safe_read(text, ops.name, 4) || memcmp(text, "mnt", 4))
+	if (!ops.name || safe_read(text, ops.name, 4) || memcmp(text, "mnt", 3)) {
+		droid_lkm_misc_warn("mntns_operations name mismatch: text='%s'\n", text);
 		return -EINVAL;
+	}
 
-	if (ops.type != CLONE_NEWNS)
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 18, 0)
+	if (ops.type != CLONE_NEWNS) {
+		droid_lkm_misc_warn("mntns_operations type mismatch: type=0x%x expected=0x%x\n",
+				    ops.type, CLONE_NEWNS);
 		return -EINVAL;
+	}
+#endif
 
-	if (!ops.owner || !droid_lkm_userns_is_text((unsigned long)ops.owner))
+	if (!ops.owner || !droid_lkm_userns_is_text((unsigned long)ops.owner)) {
+		droid_lkm_misc_warn("mntns_operations owner invalid: owner=0x%lx\n",
+				    (unsigned long)ops.owner);
 		return -EINVAL;
+	}
 
-	droid_lkm_userns_mnt_ops = (const struct proc_ns_operations *)addr;
 	droid_lkm_userns_mnt_owner = ops.owner;
 
 	return 0;
 }
 
-/*
- * a candidate must hold the answer the stub gave, and the write is kept only when the
- * kernel's own accessor reads it back
- */
-static int droid_lkm_userns_mnt_try(struct mnt_namespace *mnt_ns,
-				    unsigned int off, struct user_namespace *want)
+__nocfi noinline struct user_namespace *droid_lkm_userns_mntns_owner(struct mnt_namespace *mnt_ns)
 {
-	void **field = (void **)((char *)mnt_ns + off);
-	void *old;
+	struct ns_common *ns;
 
-	if (safe_read(&old, field, sizeof(old)))
-		return -EFAULT;
+	if (!mnt_ns || !droid_lkm_userns_mnt_owner || !droid_lkm_misc_mntns_ns_ok)
+		return NULL;
 
-	if (old != droid_lkm_userns_init_uns)
-		return -ENOENT;
-
-	WRITE_ONCE(*field, want);
-	if (droid_lkm_userns_mnt_owner((struct ns_common *)mnt_ns) == want)
-		return 0;
-
-	WRITE_ONCE(*field, old);
-
-	return -EINVAL;
+	ns = (struct ns_common *)((char *)mnt_ns + droid_lkm_misc_mntns_ns_off);
+	return droid_lkm_userns_mnt_owner(ns);
 }
 
-static int droid_lkm_userns_mnt_own(struct mnt_namespace *mnt_ns,
-				    struct user_namespace *want)
+/*
+ * An nsfs fd, a second nsproxy or a failed create can own the last put.
+ * Full LTO even folds free_uts_ns/free_time_ns and proc_free_inum into
+ * those callers. All four kinds return their unique dynamic proc inum
+ * to proc_inum_ida exactly once, after the last namespace reference.
+ * Remove the binding BEFORE the ID can be recycled. Never touch the
+ * namespace from the release callback, or guess which put will be last.
+ */
+#define DROID_LKM_PROC_DYNAMIC_FIRST 0xf0000000U
+struct userns_binding {
+	struct hlist_node node;
+	unsigned int id;
+	struct droid_lkm_userns *owner;
+};
+
+static DEFINE_HASHTABLE(userns_bindings, 8);
+static DEFINE_SPINLOCK(userns_bindings_lock);
+static struct ida *proc_ids;
+static struct ds_hook droid_lkm_userns_ida_hook;
+static typeof(&ida_free) droid_lkm_userns_ida_orig;
+
+static struct userns_binding *userns_prepare_binding(struct user_namespace *hint)
 {
-	struct ns_common *ns = (struct ns_common *)mnt_ns;
-	unsigned int off;
+	struct droid_lkm_userns *u = droid_lkm_userns_from_ns(hint);
+	struct userns_binding *binding;
 
-	if (ns->ops != droid_lkm_userns_mnt_ops)
-		return -EINVAL;
+	if (!u)
+		u = droid_lkm_userns_of(current);
+	if (!u)
+		return NULL;
+	binding = kmalloc(sizeof(*binding), GFP_KERNEL);
+	if (!binding)
+		return ERR_PTR(-ENOMEM);
+	binding->owner = droid_lkm_userns_get(u);
+	if (!binding->owner) {
+		kfree(binding);
+		return ERR_PTR(-EINVAL);
+	}
+	return binding;
+}
 
-	if (droid_lkm_userns_mnt_owner(ns) == want)
-		return 0;
+static void userns_drop_binding(struct userns_binding *binding)
+{
+	if (binding) {
+		droid_lkm_userns_put(binding->owner);
+		kfree(binding);
+	}
+}
 
-	if (droid_lkm_userns_mnt_off)
-		return droid_lkm_userns_mnt_try(mnt_ns, droid_lkm_userns_mnt_off, want);
+static void userns_publish_binding(struct userns_binding *binding, void *obj,
+				   u32 ns_off, u32 owner_off)
+{
+	struct ns_common *ns;
+	struct user_namespace **field;
+	unsigned long flags;
 
-	for (off = sizeof(*ns); off <= DROID_LKM_USERNS_MNT_SCAN; off += sizeof(void *)) {
-		if (droid_lkm_userns_mnt_try(mnt_ns, off, want))
-			continue;
+	if (!binding)
+		return;
+	if (IS_ERR_OR_NULL(obj)) {
+		userns_drop_binding(binding);
+		return;
+	}
+	ns = (struct ns_common *)((char *)obj + ns_off);
+	field = (struct user_namespace **)((char *)obj + owner_off);
+	if (unlikely(ns->inum < DROID_LKM_PROC_DYNAMIC_FIRST)) {
+		/* A copied owner may already point at the fake namespace. No
+		 * dynamic ID means no release event, so keep that reference safe.
+		 */
+		if (READ_ONCE(*field) == &binding->owner->uns) {
+			droid_lkm_misc_warn("userns: static inum %u, retaining owner\n",
+					    ns->inum);
+			kfree(binding);
+		} else {
+			userns_drop_binding(binding);
+		}
+		return;
+	}
+	binding->id = ns->inum - DROID_LKM_PROC_DYNAMIC_FIRST;
+	spin_lock_irqsave(&userns_bindings_lock, flags);
+	hash_add(userns_bindings, &binding->node, binding->id);
+	spin_unlock_irqrestore(&userns_bindings_lock, flags);
+	WRITE_ONCE(*field, &binding->owner->uns);
+}
 
-		droid_lkm_userns_mnt_off = off;
-		droid_lkm_misc_dbg("mnt ns owner at offset %u\n", off);
-		droid_lkm_misc_report("userns mount owner", "ready",
-				      "field found and verified");
+static struct userns_binding *userns_take_binding(unsigned int id)
+{
+	struct userns_binding *binding;
+	unsigned long flags;
 
-		return 0;
+	spin_lock_irqsave(&userns_bindings_lock, flags);
+	hash_for_each_possible(userns_bindings, binding, node, id) {
+		if (binding->id == id) {
+			hash_del(&binding->node);
+			spin_unlock_irqrestore(&userns_bindings_lock, flags);
+			return binding;
+		}
+	}
+	spin_unlock_irqrestore(&userns_bindings_lock, flags);
+	return NULL;
+}
+
+DROID_LKM_ENTRY __nocfi noinline void
+droid_lkm_userns_ida_wrap(struct ida *ida, unsigned int id)
+{
+	typeof(droid_lkm_userns_ida_orig) orig = ds_hook_call_orig(
+		&droid_lkm_userns_ida_hook, droid_lkm_userns_ida_orig);
+	struct userns_binding *binding = NULL;
+
+	if (orig) {
+		if (unlikely(ida == proc_ids))
+			binding = userns_take_binding(id);
+		orig(ida, id);
+		userns_drop_binding(binding);
+	}
+	ds_hook_leave(&droid_lkm_userns_ida_hook);
+}
+
+DROID_LKM_ENTRY __nocfi noinline struct uts_namespace *
+droid_lkm_userns_copyuts_wrap(unsigned long flags,
+			      struct user_namespace *user_ns,
+			      struct uts_namespace *old_ns)
+{
+	typeof(droid_lkm_userns_copyuts_orig) orig = ds_hook_call_orig(
+		&droid_lkm_userns_copyuts_hook, droid_lkm_userns_copyuts_orig);
+	struct uts_namespace *new_ns;
+	struct userns_binding *binding = NULL;
+
+	if (!orig) {
+		ds_hook_leave(&droid_lkm_userns_copyuts_hook);
+		return ERR_PTR(-EAGAIN);
 	}
 
-	droid_lkm_misc_report("userns mount owner", "unsupported",
-			      "field not found, mounts in the namespace will fail");
-
-	return -ENOTSUPP;
+	if (flags & CLONE_NEWUTS) {
+		binding = userns_prepare_binding(user_ns);
+		if (IS_ERR(binding)) {
+			ds_hook_leave(&droid_lkm_userns_copyuts_hook);
+			return ERR_CAST(binding);
+		}
+	}
+	new_ns = orig(flags, user_ns, old_ns);
+	userns_publish_binding(binding, new_ns, droid_lkm_misc_utsns_ns_off,
+			       droid_lkm_misc_utsns_user_ns_off);
+	ds_hook_leave(&droid_lkm_userns_copyuts_hook);
+	return new_ns;
 }
 
-__nocfi noinline struct mnt_namespace *
+static DROID_LKM_ENTRY __nocfi noinline int
+droid_lkm_userns_pernet_init(struct net *net)
+{
+	struct user_namespace *uns;
+	struct droid_lkm_userns *u;
+
+	if (!net || !droid_lkm_misc_netns_user_ns_ok)
+		return 0;
+
+	uns = READ_ONCE(*(struct user_namespace **)((char *)net +
+						    droid_lkm_misc_netns_user_ns_off));
+	if (likely(uns == droid_lkm_userns_init_uns))
+		return 0;
+
+	u = droid_lkm_userns_from_ns(uns);
+	if (!u)
+		return 0;
+
+	if (!droid_lkm_userns_get(u))
+		return -ENOMEM;
+
+	return 0;
+}
+
+static DROID_LKM_ENTRY __nocfi noinline void
+droid_lkm_userns_pernet_exit(struct net *net)
+{
+	void **field;
+	struct user_namespace *cur_uns, *old_uns;
+	struct droid_lkm_userns *u;
+
+	if (!net || !droid_lkm_misc_netns_user_ns_ok)
+		return;
+
+	field = (void **)((char *)net + droid_lkm_misc_netns_user_ns_off);
+	cur_uns = READ_ONCE(*field);
+	if (likely(cur_uns == droid_lkm_userns_init_uns ||
+		   cur_uns == &droid_lkm_userns_dead_uns))
+		return;
+
+	old_uns = xchg(field, &droid_lkm_userns_dead_uns);
+	u = droid_lkm_userns_from_ns(old_uns);
+	if (u)
+		droid_lkm_userns_put(u);
+}
+
+static struct pernet_operations droid_lkm_userns_pernet_ops = {
+	.init = droid_lkm_userns_pernet_init,
+	.exit = droid_lkm_userns_pernet_exit,
+};
+
+static __nocfi noinline int
+droid_lkm_userns_pernet_register(struct pernet_operations *ops)
+{
+	if (!droid_lkm_misc_ks.register_pernet_subsys ||
+	    !droid_lkm_misc_ks.unregister_pernet_subsys)
+		return -ENOENT;
+	return droid_lkm_misc_ks.register_pernet_subsys(ops);
+}
+
+static __nocfi noinline void
+droid_lkm_userns_pernet_unregister(struct pernet_operations *ops)
+{
+	if (droid_lkm_misc_ks.unregister_pernet_subsys)
+		droid_lkm_misc_ks.unregister_pernet_subsys(ops);
+}
+
+DROID_LKM_ENTRY __nocfi noinline struct cgroup_namespace *
+droid_lkm_userns_copycgroup_wrap(unsigned long flags,
+				 struct user_namespace *user_ns,
+				 struct cgroup_namespace *old_ns)
+{
+	typeof(droid_lkm_userns_copycgroup_orig) orig = ds_hook_call_orig(
+		&droid_lkm_userns_copycgroup_hook,
+		droid_lkm_userns_copycgroup_orig);
+	struct cgroup_namespace *new_ns;
+	struct userns_binding *binding = NULL;
+
+	if (!orig) {
+		ds_hook_leave(&droid_lkm_userns_copycgroup_hook);
+		return ERR_PTR(-EAGAIN);
+	}
+
+	if (flags & CLONE_NEWCGROUP) {
+		binding = userns_prepare_binding(user_ns);
+		if (IS_ERR(binding)) {
+			ds_hook_leave(&droid_lkm_userns_copycgroup_hook);
+			return ERR_CAST(binding);
+		}
+	}
+	new_ns = orig(flags, user_ns, old_ns);
+	userns_publish_binding(binding, new_ns, droid_lkm_misc_cgroupns_ns_off,
+			       droid_lkm_misc_cgroupns_user_ns_off);
+	ds_hook_leave(&droid_lkm_userns_copycgroup_hook);
+	return new_ns;
+}
+
+DROID_LKM_ENTRY __nocfi noinline struct time_namespace *
+droid_lkm_userns_copytime_wrap(unsigned long flags,
+			       struct user_namespace *user_ns,
+			       struct time_namespace *old_ns)
+{
+	typeof(droid_lkm_userns_copytime_orig) orig = ds_hook_call_orig(
+		&droid_lkm_userns_copytime_hook, droid_lkm_userns_copytime_orig);
+	struct time_namespace *new_ns;
+	struct userns_binding *binding = NULL;
+
+	if (!orig) {
+		ds_hook_leave(&droid_lkm_userns_copytime_hook);
+		return ERR_PTR(-EAGAIN);
+	}
+
+	if (flags & CLONE_NEWTIME) {
+		binding = userns_prepare_binding(user_ns);
+		if (IS_ERR(binding)) {
+			ds_hook_leave(&droid_lkm_userns_copytime_hook);
+			return ERR_CAST(binding);
+		}
+	}
+	new_ns = orig(flags, user_ns, old_ns);
+	userns_publish_binding(binding, new_ns, droid_lkm_misc_timens_ns_off,
+			       droid_lkm_misc_timens_user_ns_off);
+	ds_hook_leave(&droid_lkm_userns_copytime_hook);
+	return new_ns;
+}
+
+DROID_LKM_ENTRY __nocfi noinline struct mnt_namespace *
 droid_lkm_userns_copymntns_wrap(unsigned long flags, struct mnt_namespace *ns,
 				struct user_namespace *user_ns,
 				struct fs_struct *new_fs)
 {
 	struct mnt_namespace *new_ns;
+	typeof(droid_lkm_userns_copymntns_orig) orig = ds_hook_call_orig(
+		&droid_lkm_userns_copymntns_hook,
+		droid_lkm_userns_copymntns_orig);
+	struct userns_binding *binding = NULL;
 
-	if (!droid_lkm_userns_copymntns_orig)
+	if (!orig) {
+		ds_hook_leave(&droid_lkm_userns_copymntns_hook);
 		return ERR_PTR(-EAGAIN);
+	}
 
-	new_ns = droid_lkm_userns_copymntns_orig(flags, ns, user_ns, new_fs);
-
-	if (IS_ERR(new_ns) || !(flags & CLONE_NEWNS))
-		return new_ns;
-
-	/* user_ns is the owner the kernel was handed, ours only for our own */
-	if (!droid_lkm_userns_is_ours(user_ns))
-		return new_ns;
-
-	if (droid_lkm_userns_mnt_own(new_ns, user_ns))
-		droid_lkm_misc_err("mount namespace kept the host as owner, mounts in it will fail\n");
-
+	if (flags & CLONE_NEWNS) {
+		binding = userns_prepare_binding(user_ns);
+		if (IS_ERR(binding)) {
+			ds_hook_leave(&droid_lkm_userns_copymntns_hook);
+			return ERR_CAST(binding);
+		}
+	}
+	new_ns = orig(flags, ns, user_ns, new_fs);
+	userns_publish_binding(binding, new_ns, droid_lkm_misc_mntns_ns_off,
+			       droid_lkm_misc_mntns_user_ns_off);
+	ds_hook_leave(&droid_lkm_userns_copymntns_hook);
 	return new_ns;
 }
 
-__nocfi noinline struct fs_context *
+DROID_LKM_ENTRY __nocfi noinline struct fs_context *
 droid_lkm_userns_fsctx_wrap(struct file_system_type *type, unsigned int sb_flags)
 {
 	struct fs_context *fc;
 	struct droid_lkm_userns *u;
+	typeof(droid_lkm_userns_fsctx_orig) orig = ds_hook_call_orig(
+		&droid_lkm_userns_fsctx_hook, droid_lkm_userns_fsctx_orig);
 
-	if (!droid_lkm_userns_fsctx_orig)
+	if (!orig) {
+		ds_hook_leave(&droid_lkm_userns_fsctx_hook);
 		return ERR_PTR(-EAGAIN);
+	}
 
-	fc = droid_lkm_userns_fsctx_orig(type, sb_flags);
+	fc = orig(type, sb_flags);
+	ds_hook_leave(&droid_lkm_userns_fsctx_hook);
 
 	/*
 	 * alloc_fs_context() took the owner from current_user_ns() and get_user_ns() took no
@@ -216,9 +497,17 @@ droid_lkm_userns_fsctx_wrap(struct file_system_type *type, unsigned int sb_flags
 	return fc;
 }
 
+static void droid_lkm_userns_remove_ns_hook(struct ds_hook *h, void **orig)
+{
+	if (h->live && !ds_hook_remove(h))
+		WRITE_ONCE(*orig, NULL);
+}
+
 int droid_lkm_userns_owner_init(void)
 {
 	int ret;
+
+	droid_lkm_userns_kernel_base = (unsigned long)droid_lkm_misc_sym("_text");
 
 	droid_lkm_userns_init_uns = (struct user_namespace *)
 		droid_lkm_misc_sym("init_user_ns");
@@ -227,45 +516,94 @@ int droid_lkm_userns_owner_init(void)
 		return -ENOENT;
 	}
 
+	/* Initialize immortal non-init tombstone for net->user_ns teardown */
+	droid_lkm_userns_dead_uns.parent = droid_lkm_userns_init_uns;
+	droid_lkm_userns_dead_uns.level = 1;
+	droid_lkm_userns_dead_uns.owner = GLOBAL_ROOT_UID;
+	droid_lkm_userns_dead_uns.group = GLOBAL_ROOT_GID;
+	droid_lkm_userns_dead_uns.flags = USERNS_INIT_FLAGS;
+	refcount_set(droid_lkm_userns_ns_ref(&droid_lkm_userns_dead_uns.ns), 1);
+
 	ret = droid_lkm_userns_mnt_ops_resolve();
 	if (ret) {
 		droid_lkm_misc_warn("mntns_operations unusable: %d\n", ret);
 		return ret;
 	}
 
-	ret = hk_inline_hook(&droid_lkm_userns_copymntns_hook, "copy_mnt_ns",
-			     "droid_lkm_userns_copymntns_wrap");
-	if (ret) {
-		droid_lkm_misc_warn("hook copy_mnt_ns failed: %d\n", ret);
-		return ret;
-	}
-	droid_lkm_userns_copymntns_orig = (void *)droid_lkm_userns_copymntns_hook.orig;
+	if (!droid_lkm_misc_mntns_ns_ok || !droid_lkm_misc_mntns_user_ns_ok ||
+	    !droid_lkm_misc_utsns_user_ns_ok || !droid_lkm_misc_cgroupns_user_ns_ok ||
+	    !droid_lkm_misc_timens_user_ns_ok || !droid_lkm_misc_netns_user_ns_ok)
+		return -EOPNOTSUPP;
+	proc_ids = (struct ida *)droid_lkm_misc_sym("proc_inum_ida");
+	if (!proc_ids)
+		return -ENOENT;
 
-	ret = hk_inline_hook(&droid_lkm_userns_fsctx_hook, "fs_context_for_mount",
-			     "droid_lkm_userns_fsctx_wrap");
-	if (ret) {
-		droid_lkm_misc_warn("hook fs_context_for_mount failed: %d\n", ret);
-		hk_inline_unhook(&droid_lkm_userns_copymntns_hook);
-		droid_lkm_userns_copymntns_orig = NULL;
-		return ret;
-	}
-	droid_lkm_userns_fsctx_orig = (void *)droid_lkm_userns_fsctx_hook.orig;
-
-	droid_lkm_misc_dbg("owner: mntns_ops=0x%lx owner=0x%lx, both hooks up\n",
-		(unsigned long)droid_lkm_userns_mnt_ops,
-		(unsigned long)droid_lkm_userns_mnt_owner);
-
+	/* Install the common consumer before any producer. */
+	ret = ds_hook_install_guard(&droid_lkm_userns_ida_hook, "ida_free",
+				    "droid_lkm_userns_ida_wrap",
+				    DS_HOOK_GUARD_CALLER,
+				    (void **)&droid_lkm_userns_ida_orig);
+	if (ret)
+		goto fail;
+	ret = ds_hook_install_guard(&droid_lkm_userns_copymntns_hook, "copy_mnt_ns",
+				    "droid_lkm_userns_copymntns_wrap",
+				    DS_HOOK_GUARD_CALLER,
+				    (void **)&droid_lkm_userns_copymntns_orig);
+	if (ret)
+		goto fail;
+	ret = ds_hook_install_guard(&droid_lkm_userns_copyuts_hook, "copy_utsname",
+				    "droid_lkm_userns_copyuts_wrap",
+				    DS_HOOK_GUARD_CALLER,
+				    (void **)&droid_lkm_userns_copyuts_orig);
+	if (ret)
+		goto fail;
+	ret = ds_hook_install_guard(&droid_lkm_userns_copycgroup_hook, "copy_cgroup_ns",
+				    "droid_lkm_userns_copycgroup_wrap",
+				    DS_HOOK_GUARD_CALLER,
+				    (void **)&droid_lkm_userns_copycgroup_orig);
+	if (ret)
+		goto fail;
+	ret = ds_hook_install_guard(&droid_lkm_userns_copytime_hook, "copy_time_ns",
+				    "droid_lkm_userns_copytime_wrap",
+				    DS_HOOK_GUARD_CALLER,
+				    (void **)&droid_lkm_userns_copytime_orig);
+	if (ret)
+		goto fail;
+	ret = ds_hook_install_guard(&droid_lkm_userns_fsctx_hook, "fs_context_for_mount",
+				    "droid_lkm_userns_fsctx_wrap",
+				    DS_HOOK_GUARD_CALLER,
+				    (void **)&droid_lkm_userns_fsctx_orig);
+	if (ret)
+		goto fail;
+	ret = droid_lkm_userns_pernet_register(&droid_lkm_userns_pernet_ops);
+	if (ret)
+		goto fail;
+	droid_lkm_userns_pernet_registered = true;
+	droid_lkm_misc_report("userns mount owner", "ready", "Type_info + proc inum");
+	droid_lkm_misc_report("userns ns owners", "ready", "mnt ipc uts net cgroup time");
 	return 0;
+fail:
+	droid_lkm_userns_owner_exit();
+	return ret;
 }
 
 void droid_lkm_userns_owner_exit(void)
 {
-	if (droid_lkm_userns_fsctx_orig) {
-		hk_inline_unhook(&droid_lkm_userns_fsctx_hook);
-		droid_lkm_userns_fsctx_orig = NULL;
+	/* Remove producers first, then teardown accounting */
+	droid_lkm_userns_remove_ns_hook(&droid_lkm_userns_copytime_hook,
+					(void **)&droid_lkm_userns_copytime_orig);
+	droid_lkm_userns_remove_ns_hook(&droid_lkm_userns_copycgroup_hook,
+					(void **)&droid_lkm_userns_copycgroup_orig);
+	if (droid_lkm_userns_pernet_registered) {
+		droid_lkm_userns_pernet_unregister(&droid_lkm_userns_pernet_ops);
+		droid_lkm_userns_pernet_registered = false;
 	}
-	if (droid_lkm_userns_copymntns_orig) {
-		hk_inline_unhook(&droid_lkm_userns_copymntns_hook);
-		droid_lkm_userns_copymntns_orig = NULL;
-	}
+	droid_lkm_userns_remove_ns_hook(&droid_lkm_userns_copyuts_hook,
+					(void **)&droid_lkm_userns_copyuts_orig);
+	droid_lkm_userns_remove_ns_hook(&droid_lkm_userns_fsctx_hook,
+					(void **)&droid_lkm_userns_fsctx_orig);
+	droid_lkm_userns_remove_ns_hook(&droid_lkm_userns_copymntns_hook,
+					(void **)&droid_lkm_userns_copymntns_orig);
+	droid_lkm_userns_remove_ns_hook(&droid_lkm_userns_ida_hook,
+					(void **)&droid_lkm_userns_ida_orig);
 }
