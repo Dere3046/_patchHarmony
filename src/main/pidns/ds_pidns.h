@@ -46,7 +46,12 @@ struct pid_namespace *droid_lkm_pidns_create_for_current(void);
 
 struct pid_namespace *droid_lkm_pidns_get(struct pid_namespace *ns);
 void droid_lkm_pidns_put(struct pid_namespace *ns);
+void droid_lkm_pidns_discard(struct pid_namespace *ns);
 void droid_lkm_pidns_untrack(struct pid_namespace *ns);
+
+#define DROID_LKM_PIDNS_MAX 4096
+unsigned int droid_lkm_pidns_tracked(void);
+unsigned int droid_lkm_pidns_object_bytes(void);
 
 bool droid_lkm_pidns_is_ours(struct pid_namespace *ns);
 

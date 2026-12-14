@@ -450,7 +450,7 @@ static int droid_lkm_slot_install_pidns(void)
 
 	if (!droid_lkm_task_nsproxy(current)) {
 		droid_lkm_err("no nsproxy after unshare\n");
-		droid_lkm_pidns_put(ns);
+		droid_lkm_pidns_discard(ns);
 		return -EINVAL;
 	}
 
@@ -888,7 +888,7 @@ DROID_LKM_ENTRY __nocfi noinline struct nsproxy *droid_lkm_cnn_wrap(unsigned lon
 		if (IS_ERR(new_ipc)) {
 			droid_lkm_warn("nsproxy: ipcns create failed: %ld\n",
 				PTR_ERR(new_ipc));
-			droid_lkm_pidns_put(new_pid);
+			droid_lkm_pidns_discard(new_pid);
 			ds_hook_leave(&droid_lkm_cnn_hook);
 			return (struct nsproxy *)new_ipc;
 		}
@@ -897,7 +897,7 @@ DROID_LKM_ENTRY __nocfi noinline struct nsproxy *droid_lkm_cnn_wrap(unsigned lon
 	nsp = droid_lkm_cnn_call(flags & ~mask, tsk, user_ns, fs);
 	if (IS_ERR(nsp)) {
 		droid_lkm_warn("nsproxy: kernel create failed: %ld\n", PTR_ERR(nsp));
-		droid_lkm_pidns_put(new_pid);
+		droid_lkm_pidns_discard(new_pid);
 		droid_lkm_ipcns_put(new_ipc);
 		return nsp;
 	}
