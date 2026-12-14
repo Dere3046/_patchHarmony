@@ -127,15 +127,16 @@ static inline const struct cred *droid_lkm_current_cred(void)
 
 static inline u64 droid_lkm_task_timer_slack_ns(const struct task_struct *task)
 {
-	if (!task || !droid_lkm_layout_ok(DROID_LKM_F_TASK_TIMER_SLACK_NS))
+	if (!task || !droid_lkm_layout_ok(DROID_LKM_F_TASK_TIMER_SLACK_NS)) {
 		return 0;
+	}
 	return READ_ONCE(*(u64 *)((char *)task +
 				 droid_lkm_layout_off(DROID_LKM_F_TASK_TIMER_SLACK_NS)));
 }
 
 static inline u64 droid_lkm_task_self_exec_id(const struct task_struct *task)
 {
-	/* SIGEV_SIGNAL registration requires this field to be verified. */
+	/* SIGEV_SIGNAL registration requires this field to be verified */
 	return READ_ONCE(*(u64 *)((char *)task +
 				 droid_lkm_layout_off(DROID_LKM_F_TASK_SELF_EXEC_ID)));
 }

@@ -160,8 +160,7 @@ droid_lkm-y := src/main/core/main.o src/main/core/ds_features.o \
 	$(DEPS_OBJS_ALL)
 
 ccflags-y += -std=gnu11
-# Guarded module text needs landing pads even inside compiler-generated
-# switch tables. Apply this to every C object, including the bundled libs.
+# guarded module text needs landing pads in compiler generated switch tables
 ifeq ($(CONFIG_ARM64),y)
 ifeq ($(CONFIG_ARM64_PTR_AUTH_KERNEL),y)
 ccflags-y += $(call cc-option,-mbranch-protection=pac-ret+bti)

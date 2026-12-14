@@ -1448,10 +1448,11 @@ static __nocfi noinline int do_mq_notify(mqd_t mqdes, const struct sigevent *not
 			!valid_signal(notification->sigev_signo)) {
 			return -EINVAL;
 		}
-		/* Without a verified exec ID we cannot safely deliver a signal. */
+		/* without a verified exec ID we cannot safely deliver a signal */
 		if (notification->sigev_notify == SIGEV_SIGNAL &&
-		    !droid_lkm_layout_ok(DROID_LKM_F_TASK_SELF_EXEC_ID))
+		    !droid_lkm_layout_ok(DROID_LKM_F_TASK_SELF_EXEC_ID)) {
 			return -EOPNOTSUPP;
+		}
 		if (notification->sigev_notify == SIGEV_THREAD) {
 			long timeo;
 

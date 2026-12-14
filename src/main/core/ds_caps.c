@@ -165,10 +165,11 @@ static unsigned int droid_lkm_caps_parse_version(void)
 	unsigned int major = 0, minor = 0, patch = 0;
 	const char *banner = (const char *)droid_lkm_sym("linux_banner");
 
-	/* utsname() reads current->nsproxy using this module's task_struct layout. */
+	/* utsname() reads current->nsproxy using this module's task_struct layout */
 	if (!banner || sscanf(banner, "Linux version %u.%u.%u",
-			      &major, &minor, &patch) < 2)
+			      &major, &minor, &patch) < 2) {
 		return 0;
+	}
 	return DROID_LKM_VERSION(major, minor, patch);
 }
 

@@ -237,8 +237,9 @@ __nocfi noinline struct ucounts *droid_lkm_mq_ucounts_get(void)
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
 	struct ucounts *ucounts = droid_lkm_current_cred()->ucounts;
 
-	if (!ucounts)
+	if (!ucounts) {
 		return NULL;
+	}
 	if (droid_lkm_ks.ucounts_get)
 		return droid_lkm_ks.ucounts_get(ucounts);
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
