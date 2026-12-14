@@ -160,6 +160,16 @@ droid_lkm-y := src/main/core/main.o src/main/core/ds_features.o \
 	$(DEPS_OBJS_ALL)
 
 ccflags-y += -std=gnu11
+# Guarded module text needs landing pads even inside compiler-generated
+# switch tables. Apply this to every C object, including the bundled libs.
+ifeq ($(CONFIG_ARM64),y)
+ifeq ($(CONFIG_ARM64_PTR_AUTH_KERNEL),y)
+ccflags-y += $(call cc-option,-mbranch-protection=pac-ret+bti)
+else
+ccflags-y += $(call cc-option,-mbranch-protection=bti)
+endif
+endif
+
 # CALLER_GUARD relies on wrapper calls returning inside THIS_MODULE.
 ccflags-y += -fno-optimize-sibling-calls
 ccflags-y += -Wno-declaration-after-statement
