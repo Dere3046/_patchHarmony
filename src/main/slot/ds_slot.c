@@ -940,7 +940,6 @@ static __nocfi noinline long droid_lkm_unshare_legacy(const struct pt_regs *regs
 	if (want_pid)
 		ret = droid_lkm_slot_install_pidns();
 
-	droid_lkm_keepalive_pin();
 	return ret;
 }
 
@@ -991,7 +990,6 @@ DROID_LKM_ENTRY __nocfi noinline long droid_lkm_sys_unshare(const struct pt_regs
 			droid_lkm_exit_sem_ns(current, old_ipc);
 		if (flags & CLONE_NEWIPC)
 			droid_lkm_exit_shm(current);
-		droid_lkm_keepalive_pin();
 	}
 	droid_lkm_ipcns_put(old_ipc);
 	droid_lkm_slot_inflight_put();

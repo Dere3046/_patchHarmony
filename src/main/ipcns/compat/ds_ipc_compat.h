@@ -36,7 +36,6 @@ struct list_head *droid_lkm_task_shm_clist_peek(struct task_struct *tsk);
 
 
 bool droid_lkm_task_ipc_exit_defer(struct task_struct *tsk);
-bool droid_lkm_task_ipc_deferred_pending(void);
 void droid_lkm_task_ipc_deferred_run(void);
 
 

@@ -16,7 +16,6 @@
 #include <linux/slab.h>
 #include <linux/idr.h>
 #include <linux/kthread.h>
-#include <linux/jiffies.h>
 #include <linux/delay.h>
 #include <linux/capability.h>
 #include <linux/cred.h>
@@ -41,13 +40,12 @@
 #include "ds_ksym.h"
 #include "ds_ipcns.h"
 #include "ds_nsops.h"
+#include "ds_proc.h"
 
 #include "ds_pidns.h"
 #include "ipc_sysctl.h"
 
-bool droid_lkm_task_ipc_exit_defer(struct task_struct *tsk);
-void droid_lkm_task_ipc_deferred_run(void);
-bool droid_lkm_task_ipc_deferred_pending(void);
+#include "ds_ipc_compat.h"
 
 static struct kmem_cache *droid_lkm_pidns_cachep;
 
@@ -117,6 +115,7 @@ static struct task_struct *droid_lkm_reaper_task;
 static LIST_HEAD(droid_lkm_zap_list);
 static DEFINE_SPINLOCK(droid_lkm_zap_lock);
 static DECLARE_WAIT_QUEUE_HEAD(droid_lkm_zap_wq);
+static atomic_t reaper_pending = ATOMIC_INIT(0);
 
 static struct pid_namespace *to_pid_ns(struct ns_common *ns)
 {
@@ -283,7 +282,8 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 		err = -ENOSPC;
 		goto out_inum;
 	}
-	list_add_tail(&e->node, &droid_lkm_pidns_list);
+	/* The next zap or rollback usually targets the newest namespace. */
+	list_add(&e->node, &droid_lkm_pidns_list);
 	atomic_inc(&droid_lkm_pidns_count);
 	spin_unlock_irq(&droid_lkm_pidns_lock);
 	droid_lkm_keepalive_pin();
@@ -342,6 +342,8 @@ void droid_lkm_pidns_untrack(struct pid_namespace *ns)
 		}
 	}
 	spin_unlock_irqrestore(&droid_lkm_pidns_lock, flags);
+	if (!droid_lkm_pidns_tracked())
+		droid_lkm_keepalive_changed();
 }
 
 void droid_lkm_pidns_put(struct pid_namespace *ns)
@@ -373,6 +375,8 @@ void droid_lkm_pidns_put(struct pid_namespace *ns)
 		}
 		spin_unlock_irqrestore(&droid_lkm_pidns_lock, flags);
 		droid_native_put_pid_ns(ns);
+		if (!droid_lkm_pidns_tracked())
+			droid_lkm_keepalive_changed();
 		return;
 	}
 #endif
@@ -519,34 +523,41 @@ void droid_lkm_reset_task_ns_refs(void)
 
 static atomic_t droid_lkm_keepalive_held = ATOMIC_INIT(0);
 
-void droid_lkm_keepalive_pin(void)
+static void droid_lkm_reaper_wake(void)
 {
-	if (atomic_read(&droid_lkm_keepalive_held))
-		return;
-
-	if (!try_module_get(THIS_MODULE))
-		return;
-	if (atomic_cmpxchg(&droid_lkm_keepalive_held, 0, 1) != 0) {
-		module_put(THIS_MODULE);
-		return;
-	}
-	droid_lkm_dbg("keepalive: pinned, rmmod will -EBUSY\n");
-	droid_lkm_reaper_wake();
+	/* Publish queue changes even when coalescing with an earlier wake. */
+	if (!atomic_xchg(&reaper_pending, 1))
+		wake_up_interruptible(&droid_lkm_zap_wq);
 }
 
-void droid_lkm_keepalive_sync(void)
+void droid_lkm_keepalive_changed(void)
 {
-	bool busy = droid_lkm_pidns_busy() || droid_lkm_ipcns_busy();
+	/* The permanent proc pin needs no release event. */
+	if (unlikely(!droid_lkm_proc_ready()))
+		droid_lkm_reaper_wake();
+}
 
-	if (busy) {
-		droid_lkm_keepalive_pin();
+void droid_lkm_keepalive_pin(void)
+{
+	/* The installed proc hook already owns a permanent module reference. */
+	if (droid_lkm_proc_ready() || !try_module_get(THIS_MODULE))
 		return;
-	}
-
-	if (atomic_xchg(&droid_lkm_keepalive_held, 0) == 1) {
-		droid_lkm_dbg("keepalive: released\n");
+	if (atomic_xchg(&droid_lkm_keepalive_held, 1))
 		module_put(THIS_MODULE);
-	}
+}
+
+static void droid_lkm_keepalive_sync(void)
+{
+	/* Claim the old reference before sampling. A concurrent publisher
+	 * either precedes this exchange or installs its own reference.
+	 */
+	if (!atomic_xchg(&droid_lkm_keepalive_held, 0))
+		return;
+	if (!droid_lkm_proc_ready() &&
+	    (droid_lkm_pidns_tracked() || droid_lkm_ipcns_busy()) &&
+	    !atomic_cmpxchg(&droid_lkm_keepalive_held, 0, 1))
+		return;
+	module_put(THIS_MODULE);
 }
 
 void droid_lkm_keepalive_release(void)
@@ -767,21 +778,9 @@ static int droid_lkm_zap_fn(void *unused)
 	}
 
 	while (!kthread_should_stop()) {
-		if (atomic_read(&droid_lkm_keepalive_held)) {
-			wait_event_interruptible_timeout(
-				droid_lkm_zap_wq,
-				!list_empty(&droid_lkm_zap_list) ||
-				droid_lkm_task_ipc_deferred_pending() ||
-				kthread_should_stop(),
-				HZ / 4);
-		} else {
-			wait_event_interruptible(
-				droid_lkm_zap_wq,
-				!list_empty(&droid_lkm_zap_list) ||
-				droid_lkm_task_ipc_deferred_pending() ||
-				atomic_read(&droid_lkm_keepalive_held) ||
-				kthread_should_stop());
-		}
+		wait_event_interruptible(droid_lkm_zap_wq,
+			atomic_read(&reaper_pending) || kthread_should_stop());
+		atomic_xchg(&reaper_pending, 0);
 
 		for (;;) {
 			struct pid_namespace *ns;
@@ -810,12 +809,7 @@ static int droid_lkm_zap_fn(void *unused)
 	return 0;
 }
 
-void droid_lkm_reaper_wake(void)
-{
-	wake_up_interruptible(&droid_lkm_zap_wq);
-}
-
-void droid_lkm_pidns_queue_zap(struct pid_namespace *ns)
+static void droid_lkm_pidns_queue_zap(struct pid_namespace *ns)
 {
 	struct droid_lkm_pidns_entry *e;
 	unsigned long flags;
@@ -837,7 +831,7 @@ void droid_lkm_pidns_queue_zap(struct pid_namespace *ns)
 	spin_unlock_irqrestore(&droid_lkm_pidns_lock, flags);
 
 	if (wake)
-		wake_up_interruptible(&droid_lkm_zap_wq);
+		droid_lkm_reaper_wake();
 }
 
 /*

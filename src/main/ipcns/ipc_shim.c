@@ -172,18 +172,6 @@ bool droid_lkm_task_ipc_exit_defer(struct task_struct *tsk)
 	return true;
 }
 
-bool droid_lkm_task_ipc_deferred_pending(void)
-{
-	bool pending;
-
-	spin_lock(&droid_lkm_deferred_lock);
-	pending = !list_empty(&droid_lkm_deferred_list);
-	spin_unlock(&droid_lkm_deferred_lock);
-
-	return pending;
-}
-
-
 void droid_lkm_task_ipc_deferred_run(void)
 {
 	for (;;) {

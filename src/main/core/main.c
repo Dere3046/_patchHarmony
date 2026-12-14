@@ -16,6 +16,7 @@
 #include "ds_features.h"
 #include "ds_ti.h"
 #include "ds_ipcns.h"
+#include "ds_ipc_compat.h"
 #include "ds_ksym.h"
 #include "ds_pidns.h"
 #include "ds_proc.h"
