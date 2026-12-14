@@ -80,35 +80,15 @@
 #define droid_lkm_pde_data(inode)	PDE_DATA(inode)
 #endif
 
+#ifdef CONFIG_PROC_FS
 struct ipc_proc_iface {
-	const char *path;
+	struct proc_dir_entry *pde;
 	const char *header;
 	int ids;
 	int (*show)(struct seq_file *, void *);
 };
 
-/**
- * ipc_init - initialise ipc subsystem
- *
- * The various sysv ipc resources (semaphores, messages and shared
- * memory) are initialised.
- *
- * A callback routine is registered into the memory hotplug notifier
- * chain: since msgmni scales to lowmem this callback routine will be
- * called upon successful memory add / remove to recompute msmgni.
- */
-#ifdef CONFIG_PROC_FS
-
-static struct {
-	const char *path;
-	struct proc_dir_entry *pde;
-} droid_lkm_ipc_proc_slots[] = {
-	{ .path = "sysvipc/msg" },
-	{ .path = "sysvipc/sem" },
-	{ .path = "sysvipc/shm" },
-};
-
-
+static struct ipc_proc_iface droid_lkm_ipc_proc_slots[DROID_LKM_IPC_IDS_COUNT];
 static struct proc_dir_entry *droid_lkm_sysvipc_dir;
 
 void droid_lkm_ipc_proc_exit(void)
@@ -131,22 +111,16 @@ void droid_lkm_ipc_proc_exit(void)
 void droid_lkm_ipc_proc_exit(void) {}
 #endif
 
-static int ipc_init(void)
+void droid_lkm_ipc_proc_init(void)
 {
 #ifdef CONFIG_PROC_FS
-	
 	droid_lkm_sysvipc_dir = proc_mkdir("sysvipc", NULL);
-#endif
+	if (!droid_lkm_sysvipc_dir)
+		return;
 	sem_init();
 	msg_init();
 	shm_init();
-
-	return 0;
-}
-
-int droid_lkm_ipc_util_init(void)
-{
-	return ipc_init();
+#endif
 }
 
 /**
@@ -188,37 +162,16 @@ static const struct proc_ops sysvipc_proc_ops;
 void ipc_init_proc_interface(const char *path, const char *header,
 		int ids, int (*show)(struct seq_file *, void *))
 {
-	struct proc_dir_entry *pde;
 	struct ipc_proc_iface *iface;
-	int i;
 
-	for (i = 0; i < ARRAY_SIZE(droid_lkm_ipc_proc_slots); i++) {
-		if (!strcmp(droid_lkm_ipc_proc_slots[i].path, path))
-			break;
-	}
-	if (i < ARRAY_SIZE(droid_lkm_ipc_proc_slots) && droid_lkm_ipc_proc_slots[i].pde)
+	if (WARN_ON_ONCE((unsigned int)ids >= ARRAY_SIZE(droid_lkm_ipc_proc_slots)))
 		return;
-
-	iface = kmalloc(sizeof(*iface), GFP_KERNEL);
-	if (!iface)
-		return;
-	iface->path	= path;
-	iface->header	= header;
-	iface->ids	= ids;
-	iface->show	= show;
-
-	pde = proc_create_data(path,
-			       S_IRUGO,        /* world readable */
-			       NULL,           /* parent dir */
-			       &sysvipc_proc_ops,
-			       iface);
-	if (!pde) {
-		kfree(iface);
-		return;
-	}
-
-	if (i < ARRAY_SIZE(droid_lkm_ipc_proc_slots))
-		droid_lkm_ipc_proc_slots[i].pde = pde;
+	iface = &droid_lkm_ipc_proc_slots[ids];
+	iface->header = header;
+	iface->ids = ids;
+	iface->show = show;
+	iface->pde = proc_create_data(path, 0444, droid_lkm_sysvipc_dir,
+				      &sysvipc_proc_ops, iface);
 }
 #endif
 
@@ -969,7 +922,6 @@ static int sysvipc_proc_release(struct inode *inode, struct file *file)
 }
 
 static const struct proc_ops sysvipc_proc_ops = {
-	.proc_flags	= PROC_ENTRY_PERMANENT,
 	.proc_open	= sysvipc_proc_open,
 	.proc_read	= seq_read,
 	.proc_lseek	= seq_lseek,
@@ -981,21 +933,14 @@ void ds_free_ipcs(struct ipc_namespace *ns, struct ipc_ids *ids,
 		  void (*free)(struct ipc_namespace *, struct kern_ipc_perm *))
 {
 	struct kern_ipc_perm *perm;
-	int next_id;
-	int total, in_use;
+	int id;
 
 	down_write(&ids->rwsem);
-
-	in_use = ids->in_use;
-
-	for (total = 0, next_id = 0; total < in_use; next_id++) {
-		perm = idr_find(&ids->ipcs_idr, next_id);
-		if (perm == NULL)
-			continue;
+	idr_for_each_entry(&ids->ipcs_idr, perm, id) {
 		rcu_read_lock();
 		ipc_lock_object(perm);
 		free(ns, perm);
-		total++;
+		cond_resched();
 	}
 	up_write(&ids->rwsem);
 }

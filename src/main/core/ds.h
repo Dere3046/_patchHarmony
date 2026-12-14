@@ -354,7 +354,6 @@ static inline unsigned long __nocfi droid_lkm_sym(const char *name)
 }
 
 void droid_lkm_reset_task_ns_refs(void);
-bool droid_lkm_any_task_ns_refs(void);
 
 void droid_lkm_task_ipc_deferred_run(void);
 void droid_lkm_keepalive_pin(void);

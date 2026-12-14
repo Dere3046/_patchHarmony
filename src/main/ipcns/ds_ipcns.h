@@ -43,12 +43,6 @@ bool droid_lkm_ipcns_busy(void);
 bool droid_lkm_ipcns_ready(void);
 
 
-bool droid_lkm_ipcns_task_is_host(struct task_struct *task);
-
-
-bool droid_lkm_ipcns_in_use(struct ipc_namespace *ns);
-
-
 struct ipc_namespace *droid_lkm_ipcns_current(void);
 struct ipc_namespace *droid_lkm_ipcns_task_ns(struct task_struct *task);
 struct ipc_namespace *droid_lkm_ipcns_task_ns_get(struct task_struct *task);

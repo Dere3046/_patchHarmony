@@ -323,18 +323,11 @@ static int droid_lkm_ipc_attach(struct ds_hook *h, unsigned long *tab, int nr,
 	return 0;
 }
 
-/*
- * a row is wired only by the owner of its feature. SysV is the case with a
- * twist: the module steps aside only when the running kernel serves the whole
- * stack, because a kernel whose SysV runs against its own ipc namespaces cannot
- * isolate a container the module put in a namespace of its own
- */
 static bool droid_lkm_ipc_row_skipped(const struct droid_lkm_ipc_slot *s)
 {
 	if (s->needs_mqueue)
 		return !droid_lkm_mqueue_ready();
-	return droid_lkm_caps.sysvipc.owner == DROID_LKM_KERNEL &&
-	       droid_lkm_caps.ipc_ns.owner == DROID_LKM_KERNEL;
+	return droid_lkm_caps.sysvipc.owner != DROID_LKM_MODULE;
 }
 
 static const char *droid_lkm_ipc_row_reason(const struct droid_lkm_ipc_slot *s)

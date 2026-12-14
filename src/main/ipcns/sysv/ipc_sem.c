@@ -269,8 +269,7 @@ void sem_init_ns(struct ipc_namespace *ns)
 
 void sem_init(void)
 {
-	sem_init_ns(&init_ipc_ns);
-	ipc_init_proc_interface("sysvipc/sem",
+	ipc_init_proc_interface("sem",
 				"       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime\n",
 				IPC_SEM_IDS, sysvipc_sem_proc_show);
 }

@@ -448,47 +448,8 @@ out:
 	return stop;
 }
 
-static bool droid_lkm_task_has_ns_ref(struct task_struct *t)
-{
-	struct pid_namespace *pns = NULL;
-	struct ipc_namespace *ins = NULL;
-
-	task_lock(t);
-	if (droid_lkm_task_nsproxy(t)) {
-		pns = droid_lkm_nsproxy_pid_ns_for_children(
-				droid_lkm_task_nsproxy(t));
-		ins = droid_lkm_nsproxy_ipc_ns(droid_lkm_task_nsproxy(t));
-	}
-	task_unlock(t);
-
-	return droid_lkm_pidns_is_ours(pns) ||
-	       (droid_lkm_ipcns_is_ours(ins) && !droid_lkm_ipcns_is_host(ins));
-}
-
-bool droid_lkm_any_task_ns_refs(void)
-{
-	if (!droid_lkm_layout_trusted())
-		return false;
-
-	return droid_lkm_walk_tasks(droid_lkm_task_has_ns_ref);
-}
-
 static bool droid_lkm_task_reset_ns_ref(struct task_struct *t)
 {
-	struct pid_namespace *pns = NULL;
-	struct ipc_namespace *ins = NULL;
-
-	task_lock(t);
-	if (droid_lkm_task_nsproxy(t)) {
-		pns = droid_lkm_nsproxy_pid_ns_for_children(
-				droid_lkm_task_nsproxy(t));
-		ins = droid_lkm_nsproxy_ipc_ns(droid_lkm_task_nsproxy(t));
-	}
-	task_unlock(t);
-
-	if (!droid_lkm_pidns_is_ours(pns) && !droid_lkm_ipcns_is_ours(ins))
-		return false;
-
 	task_lock(t);
 	if (droid_lkm_task_nsproxy(t)) {
 		struct nsproxy *nsp = droid_lkm_task_nsproxy(t);
@@ -622,7 +583,7 @@ static int droid_lkm_pidns_install(struct nsset *nsset, struct ns_common *ns)
 	 * every setns would add one and the ns could only be neutralized at
 	 * unload. the real reference is the one the nsfs inode holds through
 	 * droid_lkm_pidns_get_active()/put_common(), and live use is tracked
-	 * through the ns idr plus droid_lkm_any_task_ns_refs().
+	 * through the namespace IDR.
 	 */
 	droid_lkm_nsproxy_set_pid_ns_for_children(nsproxy, new);
 	return 0;

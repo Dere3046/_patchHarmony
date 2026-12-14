@@ -57,8 +57,9 @@ void shm_init(void);
 struct ipc_namespace;
 struct pid_namespace;
 
-/* the mqueue port owns this: the kernel only declares it with POSIX_MQUEUE */
-
+int droid_lkm_msgutil_init(void);
+void droid_lkm_ipc_proc_init(void);
+void droid_lkm_ipc_proc_exit(void);
 
 void sem_init_ns(struct ipc_namespace *ns);
 void ds_msg_init_ns(struct ipc_namespace *ns);

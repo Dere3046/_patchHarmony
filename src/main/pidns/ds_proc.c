@@ -44,7 +44,6 @@ static struct inode *(*droid_lkm_proc_pid_make_inode)(struct super_block *sb,
 
 static const struct proc_ns_operations *droid_lkm_host_pid_ops;
 static const struct proc_ns_operations *droid_lkm_host_pidfc_ops;
-static const struct proc_ns_operations *droid_lkm_host_ipc_ops;
 static bool droid_lkm_proc_pinned;
 
 static __nocfi noinline struct dentry *droid_lkm_ns_instantiate(struct dentry *dentry,
@@ -219,10 +218,9 @@ droid_lkm_ns_lookup(struct inode *dir, struct dentry *dentry,
 	       (int)dentry->d_name.len, dentry->d_name.name, (int)kind);
 
 	if (kind == DROID_LKM_NS_IPC) {
-		res = droid_lkm_ns_instantiate(dentry, task,
-					droid_lkm_ipcns_task_is_host(task)
-						? droid_lkm_host_ipc_ops
-						: &droid_lkm_ipcns_ops);
+		if (!droid_lkm_ipcns_is_kernel_owned())
+			res = droid_lkm_ns_instantiate(dentry, task,
+						       &droid_lkm_ipcns_ops);
 	} else {
 		struct pid_namespace *ns;
 
@@ -294,8 +292,7 @@ int droid_lkm_proc_init(void)
 	}
 	droid_lkm_host_pid_ops = droid_lkm_ns_ops_host_pid();
 	droid_lkm_host_pidfc_ops = droid_lkm_ns_ops_host_pid_for_children();
-	droid_lkm_host_ipc_ops = &droid_lkm_ipcns_ops;
-	if (!droid_lkm_host_pid_ops || !droid_lkm_host_pidfc_ops || !droid_lkm_host_ipc_ops) {
+	if (!droid_lkm_host_pid_ops || !droid_lkm_host_pidfc_ops) {
 		droid_lkm_err("host ns ops missing\n");
 		return -ENODATA;
 	}

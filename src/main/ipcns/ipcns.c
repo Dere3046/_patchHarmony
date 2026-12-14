@@ -18,8 +18,7 @@
 #include <linux/user_namespace.h>
 #include <linux/sched/task.h>
 #include <linux/idr.h>
-#include <linux/list.h>
-#include <linux/mutex.h>
+#include <linux/hashtable.h>
 #include <linux/workqueue.h>
 
 #include "core.h"
@@ -56,27 +55,27 @@ static inline refcount_t *droid_lkm_ipcns_refcount(struct ipc_namespace *ns)
 }
 
 struct droid_lkm_ipcns_entry {
-	struct list_head node;
+	struct hlist_node node;
 	struct ipc_namespace *ns;
-	struct work_struct retire_work;
-	// holds one ref to retire module state before kernel free
-	bool kernel_owned;
 };
 
-static LIST_HEAD(droid_lkm_ipcns_list);
-static DEFINE_SPINLOCK(droid_lkm_ipcns_lock);
-static atomic_t droid_lkm_ipcns_created_count = ATOMIC_INIT(0);
-static atomic_t droid_lkm_ipcns_adopted_count = ATOMIC_INIT(0);
-static struct droid_lkm_ipcns_entry droid_lkm_ipcns_init_entry;
+/* Only module allocations carry metadata after the namespace. */
+struct droid_lkm_local_ipcns {
+	struct ipc_namespace ns;
+	struct droid_lkm_ipcns_entry entry;
+};
 
+static DEFINE_HASHTABLE(droid_lkm_ipcns_table, 7);
+static DEFINE_SPINLOCK(droid_lkm_ipcns_lock);
+static atomic_t droid_lkm_ipcns_count = ATOMIC_INIT(0);
 static struct ipc_namespace *droid_lkm_ipcns_host;
-static struct ipc_namespace *droid_lkm_ipcns_orig;
-/* set when the running kernel owns ipc namespaces, see the classification in ds_caps.c */
 static bool droid_lkm_ipcns_kernel_owned;
 
+/* One lock serializes registry removal, retirement and queue shutdown. */
+static HLIST_HEAD(droid_lkm_ipcns_retired);
 static struct workqueue_struct *droid_lkm_ipcns_wq;
-/* guarded by droid_lkm_ipcns_lock */
 static bool droid_lkm_ipcns_wq_open;
+
 static struct ds_hook droid_lkm_copy_ipcs_hook;
 static struct ds_hook droid_lkm_put_ipcns_hook;
 static struct ds_hook droid_lkm_ipcns_ops_put_hook;
@@ -87,8 +86,6 @@ static void (*droid_lkm_put_ipcns_orig)(struct ipc_namespace *ns);
 static void (*droid_lkm_ipcns_ops_put_orig)(struct ns_common *ns);
 
 static const struct proc_ns_operations *droid_lkm_ipcns_neutral_ops;
-
-static struct nsproxy *droid_lkm_init_nsproxy;
 
 bool droid_lkm_ipcns_is_kernel_owned(void)
 {
@@ -183,25 +180,96 @@ static void droid_lkm_ipcns_destroy_ids(struct ipc_namespace *ns)
 	}
 }
 
-static void droid_lkm_ipcns_retire_kernel(struct ipc_namespace *ns)
+static void ipcns_init_ids(struct ipc_namespace *ns)
+{
+	if (droid_lkm_caps.sysvipc.owner != DROID_LKM_MODULE)
+		return;
+	ds_msg_init_ns(ns);
+	sem_init_ns(ns);
+	shm_init_ns(ns);
+}
+
+/* The caller also unwinds a partially initialized namespace on error. */
+static int ipcns_init_state(struct ipc_namespace *ns)
+{
+	int err;
+
+	ipcns_init_ids(ns);
+	if (droid_lkm_mqueue_ready()) {
+		err = droid_lkm_mq_init_ns(ns);
+		if (err)
+			return err;
+		if (!droid_lkm_setup_mq_sysctls(ns))
+			return -ENOMEM;
+	}
+	if (droid_lkm_ipc_sysctls_ok() && !droid_lkm_ipc_sysctls_setup(ns))
+		return -ENOMEM;
+	return 0;
+}
+
+static void ipcns_release_state(struct ipc_namespace *ns)
 {
 	if (droid_lkm_caps.sysvipc.owner == DROID_LKM_MODULE) {
 		ds_sem_exit_ns(ns);
 		ds_msg_exit_ns(ns);
 		ds_shm_exit_ns(ns);
+		if (droid_lkm_ipc_sysctls_ok())
+			droid_lkm_ipc_sysctls_retire(ns);
 	}
-	droid_lkm_ipc_sysctls_retire(ns);
 	droid_lkm_ipcns_destroy_ids(ns);
 }
 
-static void droid_lkm_ipcns_retire_work(struct work_struct *work)
+static void ipcns_track(struct droid_lkm_ipcns_entry *e, struct ipc_namespace *ns)
 {
-	struct droid_lkm_ipcns_entry *e =
-		container_of(work, struct droid_lkm_ipcns_entry, retire_work);
+	e->ns = ns;
+	spin_lock_irq(&droid_lkm_ipcns_lock);
+	hash_add(droid_lkm_ipcns_table, &e->node, (unsigned long)ns);
+	atomic_inc(&droid_lkm_ipcns_count);
+	spin_unlock_irq(&droid_lkm_ipcns_lock);
+	droid_lkm_keepalive_pin();
+}
 
-	droid_lkm_ipcns_retire_kernel(e->ns);
-	droid_lkm_put_ipcns_call(e->ns);
-	kfree(e);
+static void ipcns_release(struct droid_lkm_ipcns_entry *e)
+{
+	struct ipc_namespace *ns = e->ns;
+
+	if (droid_lkm_ipcns_kernel_owned) {
+		ipcns_release_state(ns);
+		droid_lkm_put_ipcns_call(ns);
+		kfree(e);
+	} else {
+		ds_free_ipc_ns(ns);
+	}
+	atomic_dec(&droid_lkm_ipcns_count);
+}
+
+/* Like free_ipc() in ipc/namespace.c, amortize the grace period over a batch. */
+static void ipcns_retire_work(struct work_struct *work)
+{
+	struct droid_lkm_ipcns_entry *e;
+	struct hlist_node *next;
+	HLIST_HEAD(batch);
+
+	spin_lock_irq(&droid_lkm_ipcns_lock);
+	hlist_move_list(&droid_lkm_ipcns_retired, &batch);
+	spin_unlock_irq(&droid_lkm_ipcns_lock);
+
+	synchronize_rcu();
+	hlist_for_each_entry_safe(e, next, &batch, node) {
+		ipcns_release(e);
+		cond_resched();
+	}
+}
+static DECLARE_WORK(droid_lkm_ipcns_work, ipcns_retire_work);
+
+static void ipcns_retire_locked(struct droid_lkm_ipcns_entry *e)
+{
+	bool first = hlist_empty(&droid_lkm_ipcns_retired);
+
+	hash_del(&e->node);
+	hlist_add_head(&e->node, &droid_lkm_ipcns_retired);
+	if (first)
+		queue_work(droid_lkm_ipcns_wq, &droid_lkm_ipcns_work);
 }
 
 static int droid_lkm_ipcns_adopt_kernel(struct ipc_namespace *ns)
@@ -209,82 +277,42 @@ static int droid_lkm_ipcns_adopt_kernel(struct ipc_namespace *ns)
 	struct droid_lkm_ipcns_entry *e;
 	int err;
 
-	if (droid_lkm_caps.sysvipc.owner != DROID_LKM_MODULE &&
-	    !droid_lkm_mqueue_ready())
-		return 0;
-
-	e = kzalloc(sizeof(*e), GFP_KERNEL);
+	e = kzalloc(sizeof(*e), GFP_KERNEL_ACCOUNT);
 	if (!e)
 		return -ENOMEM;
 
-	if (droid_lkm_caps.sysvipc.owner == DROID_LKM_MODULE) {
-		ds_msg_init_ns(ns);
-		sem_init_ns(ns);
-		shm_init_ns(ns);
+	droid_lkm_ipcns_trace("adopt", ns);
+	err = ipcns_init_state(ns);
+	if (err) {
+		ipcns_release_state(ns);
+		kfree(e);
+		return err;
 	}
 
-	if (droid_lkm_mqueue_ready()) {
-		err = droid_lkm_mq_init_ns(ns);
-		if (err)
-			goto out_retire;
-		if (!droid_lkm_setup_mq_sysctls(ns)) {
-			droid_lkm_warn("ipcns %p: mq sysctls required but registration failed\n",
-				       ns);
-			err = -ENOMEM;
-			goto out_retire;
-		}
-	}
-
-	if (droid_lkm_caps.sysvipc.owner == DROID_LKM_MODULE &&
-	    droid_lkm_ipc_sysctls_ok() && !droid_lkm_ipc_sysctls_setup(ns)) {
-		droid_lkm_warn("ipcns %p: sysctls required but registration failed\n",
-			       ns);
-		err = -ENOMEM;
-		goto out_retire;
-	}
-
-	refcount_inc(droid_lkm_ipcns_refcount(ns));
-	e->ns = ns;
-	e->kernel_owned = true;
-	INIT_LIST_HEAD(&e->node);
-	INIT_WORK(&e->retire_work, droid_lkm_ipcns_retire_work);
-
-	spin_lock_irq(&droid_lkm_ipcns_lock);
-	list_add_tail(&e->node, &droid_lkm_ipcns_list);
-	atomic_inc(&droid_lkm_ipcns_adopted_count);
-	spin_unlock_irq(&droid_lkm_ipcns_lock);
-	droid_lkm_keepalive_pin();
-
-	droid_lkm_dbg("ipcns %p kernel created, module state filled in\n", ns);
+	/* Keep the kernel allocation alive until our state has been retired. */
+	droid_lkm_ipcns_get(ns);
+	ipcns_track(e, ns);
 	return 0;
-
-out_retire:
-	droid_lkm_ipcns_retire_kernel(ns);
-	kfree(e);
-	return err;
 }
 
 static void droid_lkm_ipcns_maybe_retire(struct ipc_namespace *ns)
 {
-	struct droid_lkm_ipcns_entry *iter;
+	struct droid_lkm_ipcns_entry *e;
 	unsigned long flags;
 
 	if (!ns || ns == droid_lkm_ipcns_host ||
-	    !atomic_read(&droid_lkm_ipcns_adopted_count))
+	    !atomic_read(&droid_lkm_ipcns_count))
 		return;
 
+	/* After the kernel put, dereference only a still-tracked allocation. */
 	spin_lock_irqsave(&droid_lkm_ipcns_lock, flags);
-	if (droid_lkm_ipcns_wq_open && droid_lkm_ipcns_wq) {
-		list_for_each_entry(iter, &droid_lkm_ipcns_list, node) {
-			if (iter != &droid_lkm_ipcns_init_entry &&
-			    iter->kernel_owned && iter->ns == ns) {
-				if (refcount_read(droid_lkm_ipcns_refcount(ns)) == 1) {
-					list_del_init(&iter->node);
-					atomic_dec(&droid_lkm_ipcns_adopted_count);
-					queue_work(droid_lkm_ipcns_wq, &iter->retire_work);
-				}
-				break;
-			}
+	if (droid_lkm_ipcns_wq_open) {
+		hash_for_each_possible(droid_lkm_ipcns_table, e, node, (unsigned long)ns) {
+			if (e->ns != ns)
+				continue;
+			if (refcount_read(droid_lkm_ipcns_refcount(ns)) == 1)
+				ipcns_retire_locked(e);
+			break;
 		}
 	}
 	spin_unlock_irqrestore(&droid_lkm_ipcns_lock, flags);
@@ -358,7 +386,7 @@ droid_lkm_ipcns_ops_put_wrap(struct ns_common *ns)
 
 __nocfi noinline struct ipc_namespace *droid_lkm_ipcns_create(void)
 {
-	struct droid_lkm_ipcns_entry *e;
+	struct droid_lkm_local_ipcns *local;
 	struct ipc_namespace *ns;
 	int err;
 
@@ -366,9 +394,10 @@ __nocfi noinline struct ipc_namespace *droid_lkm_ipcns_create(void)
 	if (droid_lkm_ipcns_kernel_owned)
 		return ERR_PTR(-EOPNOTSUPP);
 
-	ns = kzalloc(sizeof(*ns), GFP_KERNEL_ACCOUNT);
-	if (!ns)
+	local = kzalloc(sizeof(*local), GFP_KERNEL_ACCOUNT);
+	if (!local)
 		return ERR_PTR(-ENOMEM);
+	ns = &local->ns;
 
 	err = droid_lkm_ks.proc_alloc_inum(&ns->ns.inum);
 	if (err)
@@ -382,42 +411,10 @@ __nocfi noinline struct ipc_namespace *droid_lkm_ipcns_create(void)
 	droid_lkm_ipcns_trace("create", ns);
 	droid_lkm_ns_ptr(ns, DROID_LKM_F_IPC_NS_UCOUNTS, struct ucounts) = NULL;
 
-	ds_msg_init_ns(ns);
-	sem_init_ns(ns);
-	shm_init_ns(ns);
-
-	if (droid_lkm_mqueue_ready()) {
-		err = droid_lkm_mq_init_ns(ns);
-		if (err)
-			goto out_ids;
-		if (!droid_lkm_setup_mq_sysctls(ns)) {
-			droid_lkm_warn("ipcns %p: mq sysctls required but registration failed\n",
-				       ns);
-			err = -ENOMEM;
-			goto out_ids;
-		}
-	}
-
-	if (droid_lkm_ipc_sysctls_ok() && !droid_lkm_ipc_sysctls_setup(ns)) {
-		droid_lkm_warn("ipcns %p: sysctls required but registration failed, refusing to create a half namespace\n",
-			       ns);
-		err = -ENOMEM;
+	err = ipcns_init_state(ns);
+	if (err)
 		goto out_ids;
-	}
-
-	e = kzalloc(sizeof(*e), GFP_KERNEL);
-	if (!e) {
-		err = -ENOMEM;
-		goto out_ids;
-	}
-	e->ns = ns;
-	INIT_LIST_HEAD(&e->node);
-
-	spin_lock_irq(&droid_lkm_ipcns_lock);
-	list_add_tail(&e->node, &droid_lkm_ipcns_list);
-	atomic_inc(&droid_lkm_ipcns_created_count);
-	spin_unlock_irq(&droid_lkm_ipcns_lock);
-	droid_lkm_keepalive_pin();
+	ipcns_track(&local->entry, ns);
 
 	droid_lkm_dbg("ipcns %p created inum=%u\n", ns, ns->ns.inum);
 	return ns;
@@ -426,7 +423,7 @@ out_ids:
 	ds_free_ipc_ns(ns);
 	return ERR_PTR(err);
 out_free:
-	kfree(ns);
+	kfree(local);
 	return ERR_PTR(err);
 }
 
@@ -437,25 +434,12 @@ static __nocfi noinline void ds_free_ipc_ns(struct ipc_namespace *ns)
 
 	droid_lkm_dbg("ipcns %p released\n", ns);
 
-	/*
-	 * only the classes this module serves are freed with our callbacks. a
-	 * device that carries the kernel's sysv keeps its own objects, and taking
-	 * them apart here would free them through a body it never ran
-	 */
-	if (droid_lkm_caps.sysvipc.owner == DROID_LKM_MODULE) {
-		ds_sem_exit_ns(ns);
-		ds_msg_exit_ns(ns);
-		ds_shm_exit_ns(ns);
-	}
-
-	droid_lkm_ipc_sysctls_retire(ns);
-	droid_lkm_ipcns_destroy_ids(ns);
-
+	ipcns_release_state(ns);
 	if (droid_lkm_ipcns_user_ns(ns))
 		put_user_ns(droid_lkm_ipcns_user_ns(ns));
 	if (ns->ns.inum)
 		droid_lkm_ks.proc_free_inum(ns->ns.inum);
-	kfree(ns);
+	kfree(container_of(ns, struct droid_lkm_local_ipcns, ns));
 }
 
 bool droid_lkm_ipcns_is_ours(struct ipc_namespace *ns)
@@ -464,7 +448,7 @@ bool droid_lkm_ipcns_is_ours(struct ipc_namespace *ns)
 		return false;
 	if (ns == droid_lkm_ipcns_host)
 		return true;
-	if (!atomic_read(&droid_lkm_ipcns_created_count))
+	if (!atomic_read(&droid_lkm_ipcns_count))
 		return false;
 	return READ_ONCE(ns->ns.ops) == &droid_lkm_ipcns_ops;
 }
@@ -478,11 +462,6 @@ bool droid_lkm_ipcns_is_host(struct ipc_namespace *ns)
 struct ipc_namespace *droid_lkm_ipcns_host_ns(void)
 {
 	return droid_lkm_ipcns_host;
-}
-
-bool droid_lkm_ipcns_task_is_host(struct task_struct *task)
-{
-	return droid_lkm_ipcns_is_host(droid_lkm_ipcns_task_ns(task));
 }
 
 struct ipc_namespace *droid_lkm_ipcns_get(struct ipc_namespace *ns)
@@ -500,7 +479,7 @@ struct ipc_namespace *droid_lkm_ipcns_get_not_zero(struct ipc_namespace *ns)
 
 __nocfi noinline void droid_lkm_ipcns_put(struct ipc_namespace *ns)
 {
-	struct droid_lkm_ipcns_entry *e = NULL, *iter;
+	struct droid_lkm_local_ipcns *local;
 	unsigned long flags;
 
 	if (!ns)
@@ -527,22 +506,11 @@ __nocfi noinline void droid_lkm_ipcns_put(struct ipc_namespace *ns)
 		return;
 	}
 
+	local = container_of(ns, struct droid_lkm_local_ipcns, ns);
 	spin_lock_irqsave(&droid_lkm_ipcns_lock, flags);
-	list_for_each_entry(iter, &droid_lkm_ipcns_list, node) {
-		if (iter->ns == ns) {
-			e = iter;
-			list_del_init(&e->node);
-			if (e != &droid_lkm_ipcns_init_entry)
-				atomic_dec(&droid_lkm_ipcns_created_count);
-			break;
-		}
-	}
+	if (droid_lkm_ipcns_wq_open)
+		ipcns_retire_locked(&local->entry);
 	spin_unlock_irqrestore(&droid_lkm_ipcns_lock, flags);
-	if (e && e != &droid_lkm_ipcns_init_entry)
-		kfree(e);
-
-	synchronize_rcu();
-	ds_free_ipc_ns(ns);
 }
 
 /*
@@ -638,26 +606,6 @@ const struct proc_ns_operations droid_lkm_ipcns_ops = {
 	.owner = droid_lkm_ipcns_owner,
 };
 
-bool droid_lkm_ipcns_in_use(struct ipc_namespace *ns)
-{
-	int i;
-
-	if (!ns)
-		return false;
-
-	for (i = 0; i < DROID_LKM_IPC_IDS_COUNT; i++) {
-		struct ipc_ids *ids = droid_lkm_ipcns_ids(ns, i);
-		bool used;
-
-		down_read(&ids->rwsem);
-		used = ids->in_use > 0;
-		up_read(&ids->rwsem);
-		if (used)
-			return true;
-	}
-	return false;
-}
-
 struct ipc_namespace *droid_lkm_ipcns_current(void)
 {
 	struct nsproxy *nsproxy = droid_lkm_task_nsproxy(current);
@@ -670,17 +618,6 @@ struct ipc_namespace *droid_lkm_ipcns_current(void)
 	return ns;
 }
 
-static bool droid_lkm_ipcns_ids_used(struct ipc_namespace *ns)
-{
-	int i;
-
-	for (i = 0; i < DROID_LKM_IPC_IDS_COUNT; i++) {
-		if (READ_ONCE(droid_lkm_ipcns_ids(ns, i)->in_use) > 0)
-			return true;
-	}
-	return false;
-}
-
 bool droid_lkm_ipcns_ready(void)
 {
 	return droid_lkm_ipcns_host != NULL;
@@ -688,168 +625,88 @@ bool droid_lkm_ipcns_ready(void)
 
 bool droid_lkm_ipcns_busy(void)
 {
-	struct droid_lkm_ipcns_entry *e;
-	unsigned long flags;
-	bool host_used = false;
-	bool created_used = false;
+	struct ipc_namespace *host = droid_lkm_ipcns_host;
+	int i;
 
-	spin_lock_irqsave(&droid_lkm_ipcns_lock, flags);
-	list_for_each_entry(e, &droid_lkm_ipcns_list, node) {
-		if (!droid_lkm_ipcns_ids_used(e->ns))
-			continue;
-		if (e->ns == droid_lkm_ipcns_host) {
-			host_used = true;
-			break;
-		}
-		created_used = true;
-	}
-	spin_unlock_irqrestore(&droid_lkm_ipcns_lock, flags);
-
-	if (host_used)
+	/* Includes objects awaiting workqueue retirement and nsfs-only references. */
+	if (atomic_read(&droid_lkm_ipcns_count))
 		return true;
-
-	return created_used && droid_lkm_any_task_ns_refs();
+	if (!host || droid_lkm_caps.sysvipc.owner != DROID_LKM_MODULE)
+		return false;
+	for (i = 0; i < DROID_LKM_IPC_IDS_COUNT; i++) {
+		if (READ_ONCE(droid_lkm_ipcns_ids(host, i)->in_use))
+			return true;
+	}
+	return false;
 }
-
-int droid_lkm_msgutil_init(void);
-int droid_lkm_ipc_util_init(void);
-void droid_lkm_ipc_proc_exit(void);
 
 int droid_lkm_ipcns_init(void)
 {
+	struct nsproxy *init_nsp;
+	struct ipc_namespace *host = NULL;
 	int ret;
 
-	ret = droid_lkm_msgutil_init();
-	if (ret) {
-		droid_lkm_err("msgutil init failed: %d\n", ret);
-		return ret;
-	}
-	ret = droid_lkm_ipc_util_init();
-	if (ret) {
-		droid_lkm_err("ipc util init failed: %d\n", ret);
-		return ret;
-	}
-
-	droid_lkm_ipcns_neutral_ops = droid_lkm_ns_ops_alias("ipc", CLONE_NEWIPC);
-	if (!droid_lkm_ipcns_neutral_ops) {
-		droid_lkm_err("cannot build neutral ipc ns ops\n");
-		return -ENOMEM;
-	}
-
-	shm_init_ns(&init_ipc_ns);
-
-	droid_lkm_ipcns_host = &init_ipc_ns;
-	
-	droid_lkm_ipcns_host->ns.inum = PROC_IPC_INIT_INO;
-	
-	droid_lkm_ns_set_ops(&droid_lkm_ipcns_host->ns, &droid_lkm_ipcns_ops,
-			     CLONE_NEWIPC);
-	refcount_set(droid_lkm_ipcns_refcount(droid_lkm_ipcns_host), 1);
-	droid_lkm_ipcns_set_user_ns(droid_lkm_ipcns_host,
-				    droid_lkm_ks.init_user_ns);
-	droid_lkm_ipcns_trace("host", droid_lkm_ipcns_host);
-
-	droid_lkm_ipcns_init_entry.ns = droid_lkm_ipcns_host;
-	INIT_LIST_HEAD(&droid_lkm_ipcns_init_entry.node);
-	spin_lock_irq(&droid_lkm_ipcns_lock);
-	list_add_tail(&droid_lkm_ipcns_init_entry.node, &droid_lkm_ipcns_list);
-	spin_unlock_irq(&droid_lkm_ipcns_lock);
-
-	droid_lkm_init_nsproxy = (struct nsproxy *)droid_lkm_sym("init_nsproxy");
-	if (!droid_lkm_init_nsproxy) {
-		droid_lkm_err("init_nsproxy not found\n");
-		droid_lkm_ipcns_exit();
+	if (!droid_lkm_ks.call_rcu || !droid_lkm_ks.rcu_barrier ||
+	    !droid_lkm_ks.proc_remove ||
+	    !droid_lkm_ks.queue_work_on || !droid_lkm_ks.flush_wq ||
+	    !droid_lkm_ks.destroy_workqueue || !droid_lkm_ks.alloc_wq) {
+		droid_lkm_err("ipcns: cleanup helpers unavailable\n");
 		return -ENODATA;
 	}
-	/*
-	 * whether this kernel has ipc namespace wiring is a property of the running
-	 * kernel, not of the config this module was built with: stock GKI turns it
-	 * on, the device trees turn it off. a preprocessor choice puts us on the
-	 * adopt branch there, where the field may not even exist, so the answer
-	 * comes from the classification in ds_caps.c, which probes the image for
-	 * ipcns_operations
-	 */
-	if (droid_lkm_caps.ipc_ns.owner == DROID_LKM_KERNEL &&
-	    droid_lkm_nsproxy_ipc_ns(droid_lkm_init_nsproxy)) {
-	/*
-	 * the kernel's own init ipc namespace is the one every task already
-	 * points at, so serve it rather than install a substitute. only the sysv
-	 * and mqueue state has to be filled in, because the trees that turn
-	 * CONFIG_IPC_NS on leave CONFIG_SYSVIPC off. the namespace itself stays
-	 * the kernel's, which keeps its free_ipc_ns() and mq_open() consistent.
-	 */
-	droid_lkm_ipcns_kernel_owned = true;
-	droid_lkm_ipcns_orig = droid_lkm_nsproxy_ipc_ns(droid_lkm_init_nsproxy);
-	droid_lkm_ipcns_host = droid_lkm_ipcns_orig;
-	/*
-	 * only the half the kernel did not build, and only when the module is the
-	 * one serving it: with SYSVIPC on the kernel ran
-	 * msg_init_ns/sem_init_ns/shm_init_ns over this namespace at boot, and
-	 * initialising an ids array twice trips __list_add_valid
-	 */
-	if (droid_lkm_caps.sysvipc.owner != DROID_LKM_KERNEL) {
-		ds_msg_init_ns(droid_lkm_ipcns_host);
-		sem_init_ns(droid_lkm_ipcns_host);
-		shm_init_ns(droid_lkm_ipcns_host);
+	ret = droid_lkm_msgutil_init();
+	if (ret)
+		return ret;
+
+	if (droid_lkm_caps.ipc_ns.owner == DROID_LKM_KERNEL) {
+		init_nsp = (struct nsproxy *)droid_lkm_sym("init_nsproxy");
+		if (!init_nsp)
+			return -ENODATA;
+		host = droid_lkm_nsproxy_ipc_ns(init_nsp);
+		if (!host) {
+			droid_lkm_caps.ipc_ns.owner = DROID_LKM_MODULE;
+			droid_lkm_caps.ipc_ns.reason = "init_nsproxy has no IPC namespace";
+		}
 	}
-	if (droid_lkm_mqueue_ready() &&
-	    droid_lkm_mq_init_ns(droid_lkm_ipcns_host))
-		droid_lkm_warn("host ipcns: mqueue mount failed, POSIX mqueue stays off\n");
-	droid_lkm_ipcns_init_entry.ns = droid_lkm_ipcns_host;
-	droid_lkm_ipcns_init_entry.kernel_owned = true;
-	droid_lkm_info("host ipcns %p is the kernel's own, sysv=%s mqueue=%s\n",
-		       droid_lkm_ipcns_host,
+
+	droid_lkm_ipcns_kernel_owned = host != NULL;
+	if (!host) {
+		host = &init_ipc_ns;
+		droid_lkm_ipcns_set_user_ns(host, droid_lkm_ks.init_user_ns);
+		droid_lkm_ipcns_neutral_ops = droid_lkm_ns_ops_alias("ipc", CLONE_NEWIPC);
+		if (!droid_lkm_ipcns_neutral_ops)
+			return -ENOMEM;
+		/* A kernel with global SysV IPC cannot isolate private namespaces. */
+		if (droid_lkm_caps.sysvipc.owner == DROID_LKM_KERNEL) {
+			droid_lkm_caps.sysvipc.owner = DROID_LKM_MODULE;
+			droid_lkm_caps.sysvipc.reason = "kernel SysV IPC lacks namespace support";
+		}
+	}
+
+	droid_lkm_ipcns_wq = droid_lkm_alloc_workqueue("droid_lkm_ipcns",
+						 WQ_UNBOUND | WQ_MEM_RECLAIM, 1);
+	if (!droid_lkm_ipcns_wq)
+		return -ENOMEM;
+	droid_lkm_ipcns_wq_open = true;
+	droid_lkm_ipcns_host = host;
+	ipcns_init_ids(host);
+	if (droid_lkm_caps.sysvipc.owner == DROID_LKM_MODULE) {
+		droid_lkm_ipc_proc_init();
+		droid_lkm_ipc_sysctls_init();
+	}
+	droid_lkm_info("ipcns: host=%s sysv=%s mqueue=%s\n",
+		       droid_lkm_owner_name(droid_lkm_caps.ipc_ns.owner),
 		       droid_lkm_owner_name(droid_lkm_caps.sysvipc.owner),
 		       droid_lkm_owner_name(droid_lkm_caps.posix_mqueue.owner));
-	} else {
-		/*
-		 * a tree can compile ipc namespaces and never wire them, which leaves
-		 * the pointer null instead of the symbol absent. the load used to be
-		 * refused there; serving our own keeps the features that do not need
-		 * the kernel's object
-		 */
-		if (droid_lkm_caps.ipc_ns.owner == DROID_LKM_KERNEL) {
-			droid_lkm_caps.ipc_ns.owner = DROID_LKM_MODULE;
-			droid_lkm_caps.ipc_ns.reason = "the kernel carries ipc namespaces but wires none, the module serves its own";
-			droid_lkm_warn("the kernel carries ipc namespaces but init_nsproxy has none, serving the module's own\n");
-		}
-		/*
-		 * no ipc namespace in this kernel, so there is no field to install into
-		 * either: the nsproxy pointers are laid out for the namespaces the tree
-		 * enabled, and writing the slot ipc_ns would land on a neighbour. the
-		 * module serves its own namespace out of its own tables
-		 */
-		droid_lkm_info("host ipcns %p served by the module, the kernel has no ipc namespace\n",
-			       droid_lkm_ipcns_host);
-	}
-
-	if (droid_lkm_caps.sysvipc.owner != DROID_LKM_KERNEL)
-		droid_lkm_ipc_sysctls_init();
 
 	if (droid_lkm_ipcns_kernel_owned &&
-	    (droid_lkm_caps.sysvipc.owner == DROID_LKM_MODULE ||
-	     droid_lkm_caps.posix_mqueue.owner == DROID_LKM_MODULE ||
-	     droid_lkm_mqueue_ready())) {
+	    droid_lkm_caps.sysvipc.owner == DROID_LKM_MODULE) {
 		int err;
-		unsigned long flags;
 
 		if (!droid_lkm_ks.copy_ipcs || !droid_lkm_ks.put_ipc_ns) {
-			droid_lkm_err("kernel ipcns hooks missing symbols (copy_ipcs=%p put_ipc_ns=%p)\n",
-				      droid_lkm_ks.copy_ipcs,
-				      droid_lkm_ks.put_ipc_ns);
+			droid_lkm_err("kernel ipcns missing copy_ipcs or put_ipc_ns\n");
 			droid_lkm_ipcns_exit();
 			return -ENODATA;
 		}
-		droid_lkm_ipcns_wq =
-			droid_lkm_alloc_workqueue("droid_lkm_ipcns",
-						  WQ_UNBOUND, 0);
-		if (!droid_lkm_ipcns_wq) {
-			droid_lkm_ipcns_exit();
-			return -ENOMEM;
-		}
-		spin_lock_irqsave(&droid_lkm_ipcns_lock, flags);
-		droid_lkm_ipcns_wq_open = true;
-		spin_unlock_irqrestore(&droid_lkm_ipcns_lock, flags);
 
 		err = ds_hook_install_guard(&droid_lkm_put_ipcns_hook, "put_ipc_ns",
 					     "droid_lkm_put_ipcns_wrap",
@@ -895,18 +752,49 @@ int droid_lkm_ipcns_init(void)
 	return 0;
 }
 
-__nocfi noinline void droid_lkm_ipcns_exit(void)
+static void ipcns_drain(void)
 {
 	struct droid_lkm_ipcns_entry *e;
+	struct hlist_node *next;
 	unsigned long flags;
-	int leaked = 0;
+	unsigned int bucket;
+	HLIST_HEAD(left);
 
-	if (!droid_lkm_layout_trusted())
+	spin_lock_irqsave(&droid_lkm_ipcns_lock, flags);
+	droid_lkm_ipcns_wq_open = false;
+	hash_for_each_safe(droid_lkm_ipcns_table, bucket, next, e, node) {
+		hash_del(&e->node);
+		hlist_add_head(&e->node, &left);
+	}
+	spin_unlock_irqrestore(&droid_lkm_ipcns_lock, flags);
+
+	synchronize_rcu();
+	destroy_workqueue(droid_lkm_ipcns_wq);
+	droid_lkm_ipcns_wq = NULL;
+	hlist_for_each_entry_safe(e, next, &left, node) {
+		if (!droid_lkm_ipcns_kernel_owned &&
+		    (droid_lkm_ns_stashed(&e->ns->ns) ||
+		     refcount_read(droid_lkm_ipcns_refcount(e->ns)))) {
+			droid_lkm_warn("ipcns %p still referenced at shutdown\n", e->ns);
+			droid_lkm_ns_neutralize(&e->ns->ns, droid_lkm_ipcns_neutral_ops);
+			continue;
+		}
+		ipcns_release(e);
+	}
+}
+
+void droid_lkm_ipcns_exit(void)
+{
+	if (!droid_lkm_ipcns_wq)
 		return;
 
 	if (droid_lkm_copy_ipcs_hook.live &&
 	    !ds_hook_remove(&droid_lkm_copy_ipcs_hook))
 		WRITE_ONCE(droid_lkm_copy_ipcs_orig, NULL);
+	droid_lkm_ipc_proc_exit();
+	droid_lkm_reset_task_ns_refs();
+	/* Retire kernel allocations while their original put is still callable. */
+	ipcns_drain();
 	if (droid_lkm_ipcns_ops_put_hook.live &&
 	    !ds_hook_remove(&droid_lkm_ipcns_ops_put_hook))
 		WRITE_ONCE(droid_lkm_ipcns_ops_put_orig, NULL);
@@ -914,85 +802,7 @@ __nocfi noinline void droid_lkm_ipcns_exit(void)
 	    !ds_hook_remove(&droid_lkm_put_ipcns_hook))
 		WRITE_ONCE(droid_lkm_put_ipcns_orig, NULL);
 
-	spin_lock_irqsave(&droid_lkm_ipcns_lock, flags);
-	droid_lkm_ipcns_wq_open = false;
-	spin_unlock_irqrestore(&droid_lkm_ipcns_lock, flags);
-
-	if (droid_lkm_ipcns_wq) {
-		synchronize_rcu();
-		droid_lkm_flush_workqueue(droid_lkm_ipcns_wq);
-		destroy_workqueue(droid_lkm_ipcns_wq);
-		droid_lkm_ipcns_wq = NULL;
-	}
-
-	droid_lkm_ipc_proc_exit();
-
 	droid_lkm_ipc_sysctls_exit();
-
-	if (droid_lkm_caps.ipc_ns.owner == DROID_LKM_KERNEL && droid_lkm_init_nsproxy &&
-	    droid_lkm_ipcns_is_ours(
-		    droid_lkm_nsproxy_ipc_ns(droid_lkm_init_nsproxy)))
-		droid_lkm_nsproxy_set_ipc_ns(droid_lkm_init_nsproxy,
-					     droid_lkm_ipcns_orig);
-	droid_lkm_reset_task_ns_refs();
-
+	ipcns_release_state(droid_lkm_ipcns_host);
 	rcu_barrier();
-
-	for (;;) {
-		spin_lock_irqsave(&droid_lkm_ipcns_lock, flags);
-		if (list_empty(&droid_lkm_ipcns_list)) {
-			spin_unlock_irqrestore(&droid_lkm_ipcns_lock, flags);
-			break;
-		}
-		e = list_first_entry(&droid_lkm_ipcns_list, struct droid_lkm_ipcns_entry, node);
-		list_del_init(&e->node);
-		if (e != &droid_lkm_ipcns_init_entry) {
-			if (e->kernel_owned)
-				atomic_dec(&droid_lkm_ipcns_adopted_count);
-			else
-				atomic_dec(&droid_lkm_ipcns_created_count);
-		}
-		spin_unlock_irqrestore(&droid_lkm_ipcns_lock, flags);
-
-		if (e == &droid_lkm_ipcns_init_entry || droid_lkm_ipcns_is_host(e->ns)) {
-			if (!droid_lkm_ipcns_in_use(e->ns)) {
-				if (droid_lkm_caps.sysvipc.owner == DROID_LKM_MODULE) {
-					ds_sem_exit_ns(e->ns);
-					ds_msg_exit_ns(e->ns);
-					ds_shm_exit_ns(e->ns);
-				}
-				droid_lkm_ipcns_destroy_ids(e->ns);
-			}
-			continue;
-		}
-
-		if (e->kernel_owned) {
-			droid_lkm_ipcns_retire_kernel(e->ns);
-			droid_lkm_put_ipcns_call(e->ns);
-			kfree(e);
-			continue;
-		}
-
-		if (droid_lkm_ns_stashed(&e->ns->ns) ||
-		    refcount_read(droid_lkm_ipcns_refcount(e->ns)) > 0 ||
-		    droid_lkm_ipcns_in_use(e->ns)) {
-			
-			droid_lkm_warn("ipcns %p neutralized+leaked (stashed=%p count=%d in_use=%d)\n",
-				e->ns, droid_lkm_ns_stash_ptr(&e->ns->ns),
-				refcount_read(droid_lkm_ipcns_refcount(e->ns)),
-				droid_lkm_ipcns_in_use(e->ns) ? 1 : 0);
-			droid_lkm_ns_neutralize(&e->ns->ns, droid_lkm_ipcns_neutral_ops);
-			leaked++;
-			continue;
-		}
-
-		ds_free_ipc_ns(e->ns);
-		kfree(e);
-	}
-
-	rcu_barrier();
-
-	if (leaked) {
-		droid_lkm_warn("%d ipcns leaked on unload\n", leaked);
-	}
 }

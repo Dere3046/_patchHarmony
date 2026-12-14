@@ -500,6 +500,7 @@ int droid_lkm_mqueue_shim_init(void)
 	 * readiness gate instead of degrading one operation at a time
 	 */
 	if (!droid_lkm_ks.fc_mount || !droid_lkm_ks.put_fs_context ||
+	    !droid_lkm_ks.kern_unmount ||
 	    !droid_lkm_ks.dentry_open || !droid_lkm_ks.mntget) {
 		droid_lkm_warn("mqueue shim: mount/open helpers missing (fc_mount=%p put_fs_context=%p dentry_open=%p mntget=%p), POSIX mqueue disabled\n",
 			       droid_lkm_ks.fc_mount, droid_lkm_ks.put_fs_context,

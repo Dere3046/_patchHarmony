@@ -218,7 +218,7 @@ static void do_shm_rmid(struct ipc_namespace *ns, struct kern_ipc_perm *ipcp)
 
 void shm_init(void)
 {
-	ipc_init_proc_interface("sysvipc/shm",
+	ipc_init_proc_interface("shm",
 #if BITS_PER_LONG <= 32
 				"       key      shmid perms       size  cpid  lpid nattch   uid   gid  cuid  cgid      atime      dtime      ctime        rss       swap\n",
 #else
