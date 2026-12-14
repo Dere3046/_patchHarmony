@@ -28,16 +28,8 @@
 #include "misc.h"
 #include "misc_ksym.h"
 
-/* every symbol goes through the thunk table, the device trims unused ksymtab entries */
-#define xt_register_matches(...)	droid_lkm_misc_ks.xt_register_matches(__VA_ARGS__)
-#define xt_unregister_matches(...)	droid_lkm_misc_ks.xt_unregister_matches(__VA_ARGS__)
-#define inet_dev_addr_type(...)		droid_lkm_misc_ks.inet_dev_addr_type(__VA_ARGS__)
-#define nf_ipv6_chk_addr(...)		droid_lkm_misc_ks.ipv6_chk_addr(__VA_ARGS__)
-#define nf_ip6_route(...)		droid_lkm_misc_ks.__nf_ip6_route(__VA_ARGS__)
-#define ipv6_addr_type(...)		droid_lkm_misc_ipv6_addr_type(__VA_ARGS__)
-
 #if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
-static u32 match_lookup_rt6(struct net *net, const struct net_device *dev,
+static __nocfi noinline u32 match_lookup_rt6(struct net *net, const struct net_device *dev,
 			    const struct in6_addr *addr, u16 mask)
 {
 	struct flowi6 flow;
@@ -51,12 +43,12 @@ static u32 match_lookup_rt6(struct net *net, const struct net_device *dev,
 		flow.flowi6_oif = dev->ifindex;
 
 	if (dev && (mask & XT_ADDRTYPE_LOCAL)) {
-		if (nf_ipv6_chk_addr(net, addr, dev, true))
+		if (droid_lkm_misc_ks.ipv6_chk_addr(net, addr, dev, true))
 			ret = XT_ADDRTYPE_LOCAL;
 	}
 
-	route_err = nf_ip6_route(net, (struct dst_entry **)&rt,
-				 flowi6_to_flowi(&flow), false);
+	route_err = droid_lkm_misc_ks.__nf_ip6_route(net, (struct dst_entry **)&rt,
+						     flowi6_to_flowi(&flow), false);
 	if (route_err)
 		return XT_ADDRTYPE_UNREACHABLE;
 
@@ -72,10 +64,10 @@ static u32 match_lookup_rt6(struct net *net, const struct net_device *dev,
 	return ret;
 }
 
-static bool match_type6(struct net *net, const struct net_device *dev,
+static __nocfi noinline bool match_type6(struct net *net, const struct net_device *dev,
 				const struct in6_addr *addr, u16 mask)
 {
-	int addr_type = ipv6_addr_type(addr);
+	int addr_type = droid_lkm_misc_ks.__ipv6_addr_type(addr) & 0xffff;
 
 	if ((mask & XT_ADDRTYPE_MULTICAST) &&
 	    !(addr_type & IPV6_ADDR_MULTICAST))
@@ -108,10 +100,10 @@ addrtype_mt6(struct net *net, const struct net_device *dev,
 }
 #endif
 
-static inline bool match_type(struct net *net, const struct net_device *dev,
+static __nocfi noinline bool match_type(struct net *net, const struct net_device *dev,
 			      __be32 addr, u_int16_t mask)
 {
-	return !!(mask & (1 << inet_dev_addr_type(net, dev, addr)));
+	return !!(mask & (1 << droid_lkm_misc_ks.inet_dev_addr_type(net, dev, addr)));
 }
 
 static bool
@@ -224,13 +216,12 @@ static struct xt_match addrtype_mt_reg[] __read_mostly = {
 	}
 };
 
-int droid_lkm_misc_xt_addrtype_init(void)
+__nocfi noinline int droid_lkm_misc_xt_addrtype_init(void)
 {
-	return xt_register_matches(addrtype_mt_reg,
-				   ARRAY_SIZE(addrtype_mt_reg));
+	return droid_lkm_misc_ks.xt_register_matches(addrtype_mt_reg, ARRAY_SIZE(addrtype_mt_reg));
 }
 
-void droid_lkm_misc_xt_addrtype_exit(void)
+__nocfi noinline void droid_lkm_misc_xt_addrtype_exit(void)
 {
-	xt_unregister_matches(addrtype_mt_reg, ARRAY_SIZE(addrtype_mt_reg));
+	droid_lkm_misc_ks.xt_unregister_matches(addrtype_mt_reg, ARRAY_SIZE(addrtype_mt_reg));
 }
