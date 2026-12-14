@@ -20,6 +20,7 @@
 #include <linux/idr.h>
 #include <linux/hashtable.h>
 #include <linux/workqueue.h>
+#include <linux/seq_file.h>
 
 #include "core.h"
 #include "ds.h"
@@ -68,6 +69,9 @@ struct droid_lkm_local_ipcns {
 static DEFINE_HASHTABLE(droid_lkm_ipcns_table, 7);
 static DEFINE_SPINLOCK(droid_lkm_ipcns_lock);
 static atomic_t droid_lkm_ipcns_count = ATOMIC_INIT(0);
+/* Includes the worker's detached batch until its destructors finish. */
+static atomic_t ipcns_pending = ATOMIC_INIT(0);
+static unsigned int ipcns_peak;
 static struct ipc_namespace *droid_lkm_ipcns_host;
 static bool droid_lkm_ipcns_kernel_owned;
 
@@ -219,14 +223,19 @@ static void ipcns_release_state(struct ipc_namespace *ns)
 	droid_lkm_ipcns_destroy_ids(ns);
 }
 
-static void ipcns_track(struct droid_lkm_ipcns_entry *e, struct ipc_namespace *ns)
+static int ipcns_track(struct droid_lkm_ipcns_entry *e, struct ipc_namespace *ns)
 {
 	e->ns = ns;
 	spin_lock_irq(&droid_lkm_ipcns_lock);
+	if (unlikely(!droid_lkm_ipcns_wq_open)) {
+		spin_unlock_irq(&droid_lkm_ipcns_lock);
+		return -ESHUTDOWN;
+	}
 	hash_add(droid_lkm_ipcns_table, &e->node, (unsigned long)ns);
 	atomic_inc(&droid_lkm_ipcns_count);
 	spin_unlock_irq(&droid_lkm_ipcns_lock);
 	droid_lkm_keepalive_pin();
+	return 0;
 }
 
 static void ipcns_release(struct droid_lkm_ipcns_entry *e)
@@ -257,6 +266,7 @@ static void ipcns_retire_work(struct work_struct *work)
 	synchronize_rcu();
 	hlist_for_each_entry_safe(e, next, &batch, node) {
 		ipcns_release(e);
+		atomic_dec(&ipcns_pending);
 		cond_resched();
 	}
 }
@@ -265,7 +275,10 @@ static DECLARE_WORK(droid_lkm_ipcns_work, ipcns_retire_work);
 static void ipcns_retire_locked(struct droid_lkm_ipcns_entry *e)
 {
 	bool first = hlist_empty(&droid_lkm_ipcns_retired);
+	unsigned int pending = atomic_inc_return(&ipcns_pending);
 
+	if (pending > ipcns_peak)
+		WRITE_ONCE(ipcns_peak, pending);
 	hash_del(&e->node);
 	hlist_add_head(&e->node, &droid_lkm_ipcns_retired);
 	if (first)
@@ -283,16 +296,19 @@ static int droid_lkm_ipcns_adopt_kernel(struct ipc_namespace *ns)
 
 	droid_lkm_ipcns_trace("adopt", ns);
 	err = ipcns_init_state(ns);
-	if (err) {
-		ipcns_release_state(ns);
-		kfree(e);
-		return err;
-	}
+	if (err)
+		goto out_state;
 
 	/* Keep the kernel allocation alive until our state has been retired. */
 	droid_lkm_ipcns_get(ns);
-	ipcns_track(e, ns);
-	return 0;
+	err = ipcns_track(e, ns);
+	if (!err)
+		return 0;
+	droid_lkm_put_ipcns_call(ns);
+out_state:
+	ipcns_release_state(ns);
+	kfree(e);
+	return err;
 }
 
 static void droid_lkm_ipcns_maybe_retire(struct ipc_namespace *ns)
@@ -414,7 +430,9 @@ __nocfi noinline struct ipc_namespace *droid_lkm_ipcns_create(void)
 	err = ipcns_init_state(ns);
 	if (err)
 		goto out_ids;
-	ipcns_track(&local->entry, ns);
+	err = ipcns_track(&local->entry, ns);
+	if (err)
+		goto out_ids;
 
 	droid_lkm_dbg("ipcns %p created inum=%u\n", ns, ns->ns.inum);
 	return ns;
@@ -621,6 +639,13 @@ struct ipc_namespace *droid_lkm_ipcns_current(void)
 bool droid_lkm_ipcns_ready(void)
 {
 	return droid_lkm_ipcns_host != NULL;
+}
+
+void droid_lkm_ipcns_stats(struct seq_file *m)
+{
+	seq_printf(m, "ipcns objects %d tracked, %d pending, %u peak pending\n",
+		   atomic_read(&droid_lkm_ipcns_count), atomic_read(&ipcns_pending),
+		   READ_ONCE(ipcns_peak));
 }
 
 bool droid_lkm_ipcns_busy(void)

@@ -40,6 +40,7 @@ struct ipc_namespace *droid_lkm_ipcns_host_ns(void);
 
 
 bool droid_lkm_ipcns_busy(void);
+void droid_lkm_ipcns_stats(struct seq_file *m);
 bool droid_lkm_ipcns_ready(void);
 
 

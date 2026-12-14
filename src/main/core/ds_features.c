@@ -83,6 +83,7 @@ static int droid_lkm_features_show(struct seq_file *m, void *v)
 		   droid_lkm_pidns_nsproxy_enabled() ? 1 : 0);
 	seq_printf(m, "%-20s %-7s\n", "ipcns",
 		   droid_lkm_ipcns_ready() ? "ready" : "off");
+	droid_lkm_ipcns_stats(m);
 	seq_printf(m, "%-20s %-7s shim=%s\n", "mqueue_fs",
 		   droid_lkm_mqueue_fs_is_up() ? "up" : "off",
 		   droid_lkm_mqueue_ready() ? "yes" : "no");
