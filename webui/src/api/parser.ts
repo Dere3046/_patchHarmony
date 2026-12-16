@@ -7,6 +7,8 @@ import type {
   FeaturesData,
   HookEntry,
   LayoutEntry,
+  MiscStatus,
+  ModuleName,
   PidBackendMask,
   RuntimeInfo,
   SavedConfigMap,
@@ -14,7 +16,7 @@ import type {
 } from '../types';
 
 export function parseKeyValues(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   String(text || '')
     .split(/\r?\n/)
     .forEach((line) => {
@@ -49,8 +51,22 @@ export function parseSavedConfig(text: string): SavedConfigMap {
     modules: (raw.modules || '').split(/\s+/).filter(Boolean),
     droid_lkm: raw.droid_lkm || '',
     droid_lkm_vendor: raw.droid_lkm_vendor || '',
+    droid_lkm_misc: raw.droid_lkm_misc || '',
     raw
   };
+}
+
+export const MODULES: ModuleName[] = ['droid_lkm', 'droid_lkm_vendor', 'droid_lkm_misc'];
+
+export function hasKo(kos: string[], kmi: string, mod: ModuleName): boolean {
+  // Legacy snapshots only carried basenames. Never union multiple KMI directories.
+  return kos.some((path) => path.includes('/'))
+    ? kos.includes(`${kmi}/${mod}.ko`)
+    : kos.includes(`${mod}.ko`);
+}
+
+export function selectKmi(kmis: string[], saved: string, detected: string): string {
+  return kmis.includes(saved) ? saved : kmis.includes(detected) ? detected : kmis[0] || '';
 }
 
 function emptyRuntime(): RuntimeInfo {
@@ -60,11 +76,11 @@ function emptyRuntime(): RuntimeInfo {
     degrade: 'no',
     gate: 'global',
     hookRoutePolicy: 'auto',
-    pidns: 'off',
+    pidns: 'unknown',
     pidnsImpl: 'main',
     pidnsBackends: 'main',
     nsproxy: '0',
-    ipcns: 'off',
+    ipcns: 'unknown',
     mqueueFs: 'off',
     mqueueShim: 'no',
     procNs: 'off',
@@ -173,6 +189,15 @@ export function parseFeaturesText(text: string): FeaturesData | null {
           runtime.hookRoutePolicy = state;
           break;
         case 'pidns': {
+          if (state === 'objects') {
+            const stats = detail.replace(/\s+/g, ' ').match(/^(\d+) retained of (\d+), (\d+) bytes each, busy=(\d+)$/);
+            if (stats) {
+              const [, retained, limit, bytes, busy] = stats.map(Number);
+              runtime.pidObjects = { retained, limit, bytes, busy };
+            }
+            break;
+          }
+          if (state !== 'ready' && state !== 'off') break;
           runtime.pidns = state;
           const implM = detail.match(/impl=(\S+)/);
           const backM = detail.match(/backends=(\S+)/);
@@ -182,9 +207,29 @@ export function parseFeaturesText(text: string): FeaturesData | null {
           if (nspM) runtime.nsproxy = nspM[1];
           break;
         }
-        case 'ipcns':
-          runtime.ipcns = state;
+        case 'ipcns': {
+          if (state === 'ready' || state === 'off') runtime.ipcns = state;
+          if (state === 'objects') {
+            const stats = detail.replace(/\s+/g, ' ').match(/^(\d+) tracked, (\d+) pending, (\d+) peak pending$/);
+            if (stats) {
+              const [, tracked, pending, peak] = stats.map(Number);
+              runtime.ipcObjects = { tracked, pending, peak };
+            }
+          }
           break;
+        }
+        case 'resources': {
+          const stats = parseKeyValues(detail.split(/\s+/).join('\n'));
+          const { proc_pin, keepalive, unshare_inflight, task_ipc_pending } = stats;
+          if (state === 'snapshot' && [proc_pin, keepalive, unshare_inflight, task_ipc_pending]
+            .every((v) => /^\d+$/.test(v))) {
+            runtime.resources = {
+              proc_pin: Number(proc_pin), keepalive: Number(keepalive),
+              unshare_inflight: Number(unshare_inflight), task_ipc_pending: Number(task_ipc_pending)
+            };
+          }
+          break;
+        }
         case 'mqueue_fs': {
           runtime.mqueueFs = state;
           const shimM = detail.match(/shim=(\S+)/);
@@ -217,6 +262,65 @@ export function parseFeaturesText(text: string): FeaturesData | null {
   return { capabilities, layoutTrusted, layout, hooks, runtime };
 }
 
+export function parseMiscStatus(lines: string[]): MiscStatus {
+  const out: MiscStatus = {};
+  for (const line of lines) {
+    // Names can contain spaces; "userns mount owner" isn't a userns state.
+    const match = line.trim().match(
+      /^(module|xt|devtmpfs|userns(?: objects| cleanup| selftest| residency)?)\s+(ready|off|unsupported|released|resident|releasable|failed|skipped|degraded|pinned)(?:\s+(.*))?$/
+    );
+    if (!match) continue;
+    const [, name, state, detail = ''] = match;
+    const row = { state, detail };
+    switch (name) {
+      case 'devtmpfs': {
+        out.devtmpfs = row;
+        const nodes = detail.match(/^(\d+) nodes, fs registered(?:, initial=(\d+))?$/);
+        if (nodes) out.nodes = nodes[2] === undefined
+          ? { initial: Number(nodes[1]) }
+          : { current: Number(nodes[1]), initial: Number(nodes[2]) };
+        break;
+      }
+      case 'module':
+      case 'xt':
+      case 'userns':
+        out[name] = row;
+        break;
+      case 'userns residency':
+        out.residency = row;
+        break;
+      case 'userns selftest': {
+        out.selftest = row;
+        const skipped = detail.match(/(\d+) skipped\b/);
+        if (skipped) out.skipped = Number(skipped[1]);
+        break;
+      }
+      case 'userns objects': {
+        const stats = detail.match(/^(\d+) live of (\d+)$/);
+        if (stats) out.userObjects = { live: Number(stats[1]), limit: Number(stats[2]) };
+        break;
+      }
+      case 'userns cleanup': {
+        const stats = detail.match(/^pending=(\d+)$/);
+        if (stats) out.pending = Number(stats[1]);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function optionalFlag(value?: string): boolean | undefined {
+  return value === '1' ? true : value === '0' ? false : undefined;
+}
+
+function vendorStats(value?: string) {
+  if (!value) return;
+  // Keep 64-bit counters as decimal strings.
+  const stats = parseKeyValues(value.split(/\s+/).join('\n'));
+  if (stats.state) return stats;
+}
+
 export function parseStatusOutput(rawText: string): StatusSnapshot {
   const sections: Record<string, string[]> = {};
   let current = '';
@@ -237,12 +341,40 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
   const kmis = (sections.kmis || []).map((s) => s.trim()).filter(Boolean);
   const kos = (sections.kos || []).map((s) => s.trim()).filter(Boolean);
   const modLines = (sections.modules || []).map((s) => s.trim()).filter(Boolean);
+  const refs: Partial<Record<ModuleName, number>> = {};
+  for (const line of modLines) {
+    const [mod, , count] = line.split(/\s+/);
+    if (MODULES.includes(mod as ModuleName) && /^\d+$/.test(count)) refs[mod as ModuleName] = Number(count);
+  }
+  const procEntries: Record<string, boolean> = {};
+  for (const name of ['pid', 'pid_for_children', 'ipc', 'user', 'uid_map', 'gid_map', 'setgroups']) {
+    const visible = optionalFlag(metaKv['proc_' + name]);
+    if (visible !== undefined) procEntries[name] = visible;
+  }
   const loaded = modLines.some((l) => /^droid_lkm\s/.test(l));
   const vendorLoaded = modLines.some((l) => /^droid_lkm_vendor\s/.test(l));
-  const hasVendorKo = kos.includes('droid_lkm_vendor.ko');
-  const defaultConfig = hasVendorKo ? 'modules=droid_lkm droid_lkm_vendor' : 'modules=droid_lkm';
-  const rawConfig = (sections.config || []).join('\n').trim();
-  const configText = /^modules=/m.test(rawConfig) ? rawConfig : defaultConfig;
+  const miscLoaded = modLines.some((l) => /^droid_lkm_misc\s/.test(l));
+  const activeVendorParams = parseSysParams((sections.params_droid_lkm_vendor || []).join('\n'));
+  let configText = (sections.config || []).join('\n').replace(/\n$/, '');
+  const saved = parseSavedConfig(configText);
+  if (!saved.modules.length) {
+    const kmi = selectKmi(kmis, saved.kmi, metaKv.kmi);
+    const defaults = MODULES.filter((mod) => hasKo(kos, kmi, mod));
+    const lines = configText ? configText.split(/\r?\n/) : [];
+    let lastIdx = -1;
+    for (let i = lines.length - 1; i >= 0; --i) {
+      if (lines[i].startsWith('modules=')) {
+        lastIdx = i;
+        break;
+      }
+    }
+    if (lastIdx >= 0) {
+      lines[lastIdx] = `modules=${defaults.join(' ')}`;
+      configText = lines.join('\n');
+    } else {
+      configText = [configText, `modules=${defaults.join(' ')}`].filter(Boolean).join('\n');
+    }
+  }
   const pidBackends = (['main', 'native', 'both'].includes(metaKv.pid_backends || '')
     ? metaKv.pid_backends
     : 'unknown') as PidBackendMask;
@@ -257,16 +389,24 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
       auto: metaKv.auto === '1',
       blocked: metaKv.blocked === '1',
       insmodMark: metaKv.insmod_mark === '1',
-      mqueueFs: metaKv.mqueue_fs === '1'
+      mqueueFs: optionalFlag(metaKv.mqueue_fs),
+      mqueueMounted: optionalFlag(metaKv.mqueue_mounted),
+      devtmpfsFs: optionalFlag(metaKv.devtmpfs_fs),
+      devtmpfsMounted: optionalFlag(metaKv.devtmpfs_mounted),
+      procEntries
     },
     kmis: kmis.length ? kmis : metaKv.kmi ? [metaKv.kmi] : [],
     kos,
     loaded,
     vendorLoaded,
-    hasVendorKo,
+    miscLoaded,
+    refs,
+    misc: parseMiscStatus(sections.misc || []),
+    ghostStats: vendorStats(activeVendorParams.ghost_stats),
+    ddlStats: vendorStats(activeVendorParams.ddl_stats),
     savedConfigText: configText,
     activeMainParams: parseSysParams((sections.params_droid_lkm || []).join('\n')),
-    activeVendorParams: parseSysParams((sections.params_droid_lkm_vendor || []).join('\n')),
+    activeVendorParams,
     features: parseFeaturesText((sections.features || []).join('\n'))
   };
 }

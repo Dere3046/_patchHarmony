@@ -4,7 +4,7 @@
  */
 
 import { setColorScheme, setTheme, snackbar } from 'mdui';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   clearBootBlock,
   clearModuleLogs,
@@ -19,18 +19,17 @@ import {
   setMockFlavor,
   setMockScenario
 } from './api/bridge';
+import { readForm, resetForm, serializeForm, upsertKmiLine, type ConfigForm } from './api/config';
 import { parseSavedConfig } from './api/parser';
 import { LogsIcon, OverviewIcon, PaletteIcon, ParamsIcon, RefreshIcon, ThemeIcon } from './components/Icons';
 import { LogsPage } from './components/LogsPage';
 import { OverviewPage } from './components/OverviewPage';
 import { PaletteDialog } from './components/PaletteDialog';
 import { ParamsPage } from './components/ParamsPage';
-import { DEFAULT_SEED_COLOR, getLangStrings, majorMinor, PARAMS_SCHEMA } from './i18n';
+import { DEFAULT_SEED_COLOR, getLangStrings, majorMinor } from './i18n';
 import type {
-  ExtraParam,
   Lang,
   LogKind,
-  ParamSpec,
   ResolvedFlavor,
   ScenarioKey,
   StatusSnapshot,
@@ -40,10 +39,8 @@ import type {
 import {
   effectiveMainDefaults,
   getFlavorCapabilities,
-  harmonizeMainParams,
   isBuildLockedFlavor,
-  resolveEffectiveFlavor,
-  serializeWithEffectiveDefaults
+  resolveEffectiveFlavor
 } from './variants/flavor';
 
 function readStored(key: string): string | null {
@@ -60,32 +57,6 @@ function writeStored(key: string, val: string) {
   } catch {
     // ignore storage failures in restricted webviews
   }
-}
-
-function defaultStore(list: ParamSpec[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  list.forEach((item) => {
-    out[item.key] = item.def;
-  });
-  return out;
-}
-
-function serializeGroup(store: Record<string, string>, schema: typeof PARAMS_SCHEMA.common): string {
-  const out: string[] = [];
-  schema.forEach((item) => {
-    const val = store[item.key] ?? item.def;
-    if (val !== item.def && val !== '') {
-      out.push(`${item.key}=${val}`);
-    }
-  });
-  return out.join(' ');
-}
-
-function upsertKmiLine(configText: string, kmi: string): string {
-  const rest = String(configText || '')
-    .split(/\r?\n/)
-    .filter((l) => l.trim() !== '' && !/^kmi=/.test(l.trim()));
-  return [`kmi=${kmi}`, ...rest].join('\n');
 }
 
 function showToast(message: string) {
@@ -114,17 +85,9 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [installPulse, setInstallPulse] = useState(0);
 
-  const [selectedKmi, setSelectedKmi] = useState('');
-  const [modMainEnabled, setModMainEnabled] = useState(true);
-  const [modVendorEnabled, setModVendorEnabled] = useState(true);
-  const [formMain, setFormMain] = useState<Record<string, string>>(() =>
-    defaultStore(PARAMS_SCHEMA.common.concat(PARAMS_SCHEMA.diag))
-  );
-  const [formVendor, setFormVendor] = useState<Record<string, string>>(() =>
-    defaultStore(PARAMS_SCHEMA.vendor)
-  );
-  const [extraParams, setExtraParams] = useState<ExtraParam[]>([]);
-  const extraIdRef = useRef(1);
+  const [form, setForm] = useState<ConfigForm | null>(null);
+  const selectedKmi = form?.kmi || '';
+  const setSelectedKmi = (kmi: string) => setForm((prev) => prev && { ...prev, kmi });
 
   const [moduleLogs, setModuleLogs] = useState<string[]>([]);
   const [dmesgLogs, setDmesgLogs] = useState<string[]>([]);
@@ -167,55 +130,7 @@ export function App() {
       const resolvedFl =
         flavorOverride ?? resolveEffectiveFlavor(previewFlavor, native, snap);
       const backends = getFlavorCapabilities(resolvedFl, snap).backends;
-      const parsed = parseSavedConfig(snap.savedConfigText);
-
-      const mainDefs = effectiveMainDefaults(backends);
-      const vendorDefs = defaultStore(PARAMS_SCHEMA.vendor);
-      const mainKnown = new Set(Object.keys(mainDefs));
-      const vendorKnown = new Set(Object.keys(vendorDefs));
-      const nextExtras: ExtraParam[] = [];
-
-      const parseTokens = (
-        mod: 'droid_lkm' | 'droid_lkm_vendor',
-        line: string,
-        known: Set<string>,
-        target: Record<string, string>
-      ) => {
-        line
-          .split(/\s+/)
-          .filter(Boolean)
-          .forEach((tok) => {
-            const eq = tok.indexOf('=');
-            if (eq <= 0) return;
-            const k = tok.slice(0, eq);
-            const v = tok.slice(eq + 1);
-            if (known.has(k)) {
-              target[k] = v;
-            } else {
-              nextExtras.push({ id: extraIdRef.current++, mod, key: k, val: v });
-            }
-          });
-      };
-
-      parseTokens('droid_lkm', parsed.droid_lkm, mainKnown, mainDefs);
-      parseTokens('droid_lkm_vendor', parsed.droid_lkm_vendor, vendorKnown, vendorDefs);
-
-      const hasMultiKmi = snap.kmis.length > 1;
-      const nextKmi = hasMultiKmi
-        ? snap.kmis.includes(parsed.kmi)
-          ? parsed.kmi
-          : snap.kmis[0]
-        : '';
-
-      const hasMods = parsed.modules.length > 0;
-      setSelectedKmi(nextKmi);
-      setModMainEnabled(hasMods ? parsed.modules.includes('droid_lkm') : true);
-      setModVendorEnabled(
-        snap.hasVendorKo && (hasMods ? parsed.modules.includes('droid_lkm_vendor') : true)
-      );
-      setFormMain(harmonizeMainParams(mainDefs, backends));
-      setFormVendor(vendorDefs);
-      setExtraParams(nextExtras);
+      setForm(readForm(snap, backends));
     },
     [native, previewFlavor]
   );
@@ -249,48 +164,16 @@ export function App() {
     void loadAll(true);
   }, [loadAll]);
 
-  const previewText = useMemo(() => {
-    const mods: string[] = [];
-    if (modMainEnabled) mods.push('droid_lkm');
-    if (snapshot?.hasVendorKo && modVendorEnabled) mods.push('droid_lkm_vendor');
+  const previewText = useMemo(
+    () => snapshot && form ? serializeForm(snapshot, form, activeBackends) : '',
+    [snapshot, form, activeBackends]
+  );
 
-    const extraFor = (mod: 'droid_lkm' | 'droid_lkm_vendor') =>
-      extraParams
-        .filter((p) => p.mod === mod)
-        .map((p) => ({ k: p.key.trim().replace(/\s+/g, ''), v: p.val.trim() }))
-        .filter((p) => p.k !== '' && p.v !== '')
-        .map((p) => `${p.k}=${p.v}`)
-        .join(' ');
-
-    const mainArgs = serializeWithEffectiveDefaults(
-      formMain,
-      PARAMS_SCHEMA.common.concat(PARAMS_SCHEMA.diag),
-      effectiveMainDefs
-    );
-    const fullMain = [mainArgs, extraFor('droid_lkm')].filter(Boolean).join(' ');
-    const vendorArgs = serializeGroup(formVendor, PARAMS_SCHEMA.vendor);
-    const fullVendor = [vendorArgs, extraFor('droid_lkm_vendor')].filter(Boolean).join(' ');
-
-    const lines: string[] = [];
-    if (snapshot && snapshot.kmis.length > 1 && selectedKmi) {
-      lines.push(`kmi=${selectedKmi}`);
-    }
-    lines.push(`modules=${mods.join(' ')}`);
-    if (fullMain) lines.push(`droid_lkm=${fullMain}`);
-    if (fullVendor) lines.push(`droid_lkm_vendor=${fullVendor}`);
-    return lines.join('\n');
-  }, [
-    snapshot,
-    selectedKmi,
-    modMainEnabled,
-    modVendorEnabled,
-    formMain,
-    formVendor,
-    extraParams,
-    effectiveMainDefs
-  ]);
-
-  const unsaved = snapshot ? previewText !== snapshot.savedConfigText : false;
+  const basePreview = useMemo(
+    () => snapshot ? serializeForm(snapshot, readForm(snapshot, activeBackends), activeBackends) : '',
+    [snapshot, activeBackends]
+  );
+  const unsaved = snapshot ? previewText !== basePreview : false;
   const savedKmi = useMemo(
     () => (snapshot ? parseSavedConfig(snapshot.savedConfigText).kmi : ''),
     [snapshot]
@@ -392,30 +275,15 @@ export function App() {
     setBusy(true);
     try {
       await saveConfigText(previewText);
-      await loadAll(false, dict.toasts.saved);
+      await loadAll(true, dict.toasts.saved);
     } catch (err) {
       showToast(`${dict.toasts.saveFail}: ${err instanceof Error ? err.message : String(err)}`);
       setBusy(false);
     }
   };
 
-  const handleChangeMain = (key: string, val: string) => {
-    setFormMain((prev) => {
-      const next = { ...prev, [key]: val };
-      if (key === 'pid_impl' && val !== 'native') {
-        next.nsproxy = '0';
-      }
-      return next;
-    });
-  };
-
   const handleResetDefaults = () => {
-    setSelectedKmi(snapshot && snapshot.kmis.length > 1 ? snapshot.kmis[0] : '');
-    setModMainEnabled(true);
-    setModVendorEnabled(Boolean(snapshot?.hasVendorKo));
-    setFormMain(effectiveMainDefaults(activeBackends));
-    setFormVendor(defaultStore(PARAMS_SCHEMA.vendor));
-    setExtraParams([]);
+    if (snapshot && form) setForm(resetForm(snapshot, form, activeBackends));
     showToast(dict.toasts.reset);
   };
 
@@ -529,7 +397,7 @@ export function App() {
               className="icon-btn"
               aria-label="refresh"
               disabled={busy}
-              onClick={() => void loadAll(false, dict.toasts.refreshed)}
+              onClick={() => void loadAll(!unsaved, dict.toasts.refreshed)}
             >
               <RefreshIcon />
             </button>
@@ -556,40 +424,17 @@ export function App() {
             />
           )}
 
-          {snapshot && tab === 'config' && (
+          {snapshot && form && tab === 'config' && (
             <ParamsPage
               lang={lang}
               snapshot={snapshot}
               busy={busy}
-              selectedKmi={selectedKmi}
+              form={form}
+              onChange={setForm}
               activeBackends={activeBackends}
               effectiveMainDefs={effectiveMainDefs}
-              modMainEnabled={modMainEnabled}
-              modVendorEnabled={modVendorEnabled}
-              formMain={formMain}
-              formVendor={formVendor}
-              extraParams={extraParams}
               previewText={previewText}
               unsaved={unsaved}
-              onSelectKmi={setSelectedKmi}
-              onToggleModMain={setModMainEnabled}
-              onToggleModVendor={setModVendorEnabled}
-              onChangeMain={handleChangeMain}
-              onChangeVendor={(k, v) => setFormVendor((prev) => ({ ...prev, [k]: v }))}
-              onAddExtra={() =>
-                setExtraParams((prev) => [
-                  ...prev,
-                  { id: extraIdRef.current++, mod: 'droid_lkm', key: '', val: '' }
-                ])
-              }
-              onRemoveExtra={(id) =>
-                setExtraParams((prev) => prev.filter((item) => item.id !== id))
-              }
-              onUpdateExtra={(id, field, value) =>
-                setExtraParams((prev) =>
-                  prev.map((item) => (item.id === id ? { ...item, [field]: value } : item))
-                )
-              }
               onResetDefaults={handleResetDefaults}
               onInstallOnce={() => void handleInstall(true)}
               onSaveConfig={() => void handleSaveConfig()}

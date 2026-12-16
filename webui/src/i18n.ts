@@ -21,6 +21,7 @@ export const PALETTE_PRESETS = [
 export const PARAMS_SCHEMA: {
   common: ParamSpec[];
   vendor: ParamSpec[];
+  misc: ParamSpec[];
   diag: ParamSpec[];
 } = {
   common: [
@@ -112,6 +113,29 @@ export const PARAMS_SCHEMA: {
       desc: { zh: '允许触发的调用方模块前缀', en: 'Caller module name prefix' }
     }
   ],
+  misc: [
+    {
+      key: 'devtmpfs',
+      type: 'bool',
+      def: '1',
+      label: { zh: '设备文件系统', en: 'devtmpfs' },
+      desc: { zh: '注册 devtmpfs，维护设备节点', en: 'Register devtmpfs and track device nodes' }
+    },
+    {
+      key: 'xt',
+      type: 'bool',
+      def: '1',
+      label: { zh: '地址类型匹配', en: 'xt_addrtype' },
+      desc: { zh: '补齐缺失的 xt_addrtype 匹配', en: 'Supply missing xt_addrtype matches' }
+    },
+    {
+      key: 'userns',
+      type: 'bool',
+      def: '1',
+      label: { zh: '用户命名空间', en: 'User namespaces' },
+      desc: { zh: '启用后模块可能常驻至重启', en: 'May pin the module until reboot' }
+    }
+  ],
   diag: [
     {
       key: 'skip_sysvipc',
@@ -191,7 +215,7 @@ export const I18N = {
     thState: '状态',
     thField: '字段',
     thLive: 'live',
-    payloadTitle: '模块载荷',
+    payloadTitle: '下次加载的模块',
     mainModLabel: '主模块',
     mainModDesc: '命名空间与进程通信核心',
     kmiSelectLabel: '目标 KMI 版本',
@@ -203,6 +227,16 @@ export const I18N = {
     },
     vendorModLabel: '厂商兼容模块',
     vendorModDesc: '任务查找回退与边界修复',
+    miscModLabel: '容器扩展模块',
+    miscModDesc: 'devtmpfs、xt_addrtype 和 userns，依赖主模块',
+    miscParamsTitle: '容器扩展参数',
+    missingKo: '此 KMI 无产物，加载时跳过，保留配置',
+    emptyMods: '请至少选择一个可用模块',
+    miscNeedsMain: '配置已选 droid_lkm_misc 但缺少主模块 droid_lkm，请先修正',
+    miscOrderWrong: '配置中 droid_lkm_misc 排在 droid_lkm 之前，依赖主模块先加载',
+    fixOrderBtn: '修正顺序',
+    extraBadChars: '附加参数名不能含空白或等号，参数值不能含空白',
+    extraDupKey: '附加参数名与上方已知参数重复，请直接修改对应开关',
     commonParamsTitle: '常用参数',
     vendorParamsTitle: '厂商参数',
     diagParamsTitle: '诊断参数',
@@ -225,7 +259,7 @@ export const I18N = {
     emptyLog: '无匹配日志',
     notLoaded: '未加载',
     unloadedHint: '加载模块后显示各子系统实时状态',
-    currentValPrefix: '当前:',
+    currentValPrefix: '配置:',
     scenarios: {
       full: '预览: 完全就绪',
       degraded: '预览: 降级运行',
@@ -237,9 +271,10 @@ export const I18N = {
     hero: {
       blocked: ['开机熔断', '模块未加载 已触发防砖保护'],
       unloaded: ['未加载', '内核模块尚未加载'],
+      noRuntime: ['主模块已加载', '无法读取主模块运行状态'],
       untrusted: ['布局未信任', '核心功能处于关闭状态'],
       degraded: ['降级运行', '部分挂钩或子系统未启动'],
-      full: ['完全就绪', '全部核心子系统已激活']
+      full: ['核心就绪', '主模块与关键挂钩已就绪']
     },
     stages: ['初始化', '布局', '关键挂钩', '命名空间', '系统调用'],
     stageVals: {
@@ -367,7 +402,7 @@ export const I18N = {
     thState: 'State',
     thField: 'Field',
     thLive: 'live',
-    payloadTitle: 'Payloads',
+    payloadTitle: 'Modules for next load',
     mainModLabel: 'droid_lkm',
     mainModDesc: 'Core namespace and IPC shim',
     kmiSelectLabel: 'Target KMI',
@@ -379,6 +414,16 @@ export const I18N = {
     },
     vendorModLabel: 'droid_lkm_vendor',
     vendorModDesc: 'Vendor task lookup and bounds fix',
+    miscModLabel: 'droid_lkm_misc',
+    miscModDesc: 'devtmpfs, xt_addrtype and userns. Requires the main module.',
+    miscParamsTitle: 'Container extensions',
+    missingKo: 'Absent for this KMI. Skipped on load; settings retained.',
+    emptyMods: 'Select at least one available module',
+    miscNeedsMain: 'droid_lkm_misc is selected without droid_lkm; fix dependencies before saving or loading',
+    miscOrderWrong: 'droid_lkm_misc appears before droid_lkm; main module must load first',
+    fixOrderBtn: 'Fix order',
+    extraBadChars: 'Extra parameter keys cannot contain spaces or =, and values cannot contain spaces',
+    extraDupKey: 'Extra parameter duplicates a known option above; edit that control directly',
     commonParamsTitle: 'Common parameters',
     vendorParamsTitle: 'Vendor parameters',
     diagParamsTitle: 'Diagnostic parameters',
@@ -413,9 +458,10 @@ export const I18N = {
     hero: {
       blocked: ['Blocked', 'Boot guard prevented auto load'],
       unloaded: ['Unloaded', 'Kernel modules not loaded'],
+      noRuntime: ['Main module loaded', 'Runtime status unavailable'],
       untrusted: ['Untrusted', 'Core features stay off'],
       degraded: ['Degraded', 'Some hooks or features are off'],
-      full: ['Ready', 'All core subsystems active']
+      full: ['Core ready', 'Main module and critical hooks ready']
     },
     stages: ['Init', 'Layout', 'Hooks', 'Namespaces', 'Syscalls'],
     stageVals: {

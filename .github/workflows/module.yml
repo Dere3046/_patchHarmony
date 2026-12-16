@@ -80,6 +80,7 @@ jobs:
         run: |
           if [ -f webui/package.json ]; then
             npm --prefix webui ci
+            npm --prefix webui test
             for fl in standard native main-native; do
               VITE_PHDROID_FLAVOR="$fl" VITE_OUT_DIR="dist-$fl" npm --prefix webui run build
             done

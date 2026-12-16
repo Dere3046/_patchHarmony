@@ -41,6 +41,7 @@
  * drivers/base/core.c and is present either way, so it is called, not ported.
  */
 
+#include <linux/atomic.h>
 #include <linux/sched.h>
 #include <linux/cred.h>
 #include <linux/err.h>
@@ -114,7 +115,8 @@ static struct droid_lkm_devtmpfs_ksym droid_lkm_devtmpfs_ks;
 static struct task_struct *droid_lkm_devtmpfs_thread;
 static struct vfsmount *droid_lkm_devtmpfs_mnt;
 static bool droid_lkm_devtmpfs_registered;
-static unsigned long droid_lkm_devtmpfs_nodes;
+static atomic_long_t droid_lkm_devtmpfs_nodes = ATOMIC_LONG_INIT(0);
+static long droid_lkm_devtmpfs_initial;
 static const struct cred *droid_lkm_devtmpfs_node_cred;
 
 static struct ds_hook droid_lkm_devtmpfs_add_hook;
@@ -424,7 +426,7 @@ static __nocfi noinline int droid_lkm_devtmpfs_handle_create(const char *nodenam
 
 		/* mark as kernel-created inode */
 		d_inode(dentry)->i_private = &droid_lkm_devtmpfs_thread;
-		droid_lkm_devtmpfs_nodes++;
+		atomic_long_inc(&droid_lkm_devtmpfs_nodes);
 	}
 
 	dput(dentry);
@@ -530,7 +532,7 @@ static __nocfi noinline int droid_lkm_devtmpfs_handle_remove(const char *nodenam
 							       NULL);
 			if (!err || err == -ENOENT) {
 				deleted = 1;
-				droid_lkm_devtmpfs_nodes--;
+				atomic_long_dec(&droid_lkm_devtmpfs_nodes);
 			}
 		}
 	} else {
@@ -725,10 +727,15 @@ static int droid_lkm_devtmpfs_resolve(void)
 	return 0;
 }
 
+static DROID_LKM_ENTRY void droid_lkm_devtmpfs_detail(char *buf, size_t size)
+{
+	scnprintf(buf, size, "%ld nodes, fs registered, initial=%ld",
+		  atomic_long_read(&droid_lkm_devtmpfs_nodes), droid_lkm_devtmpfs_initial);
+}
+
 __nocfi noinline int droid_lkm_misc_devtmpfs_init(void)
 {
 	char opts[] = "mode=0755";
-	char detail[64];
 	int err;
 
 	err = droid_lkm_devtmpfs_resolve();
@@ -796,10 +803,9 @@ __nocfi noinline int droid_lkm_misc_devtmpfs_init(void)
 
 	droid_lkm_devtmpfs_populate();
 
-	scnprintf(detail, sizeof(detail), "%lu nodes, fs registered",
-		  droid_lkm_devtmpfs_nodes);
-	droid_lkm_misc_report("devtmpfs", "ready", detail);
-	droid_lkm_misc_info("devtmpfs ready: %lu nodes\n", droid_lkm_devtmpfs_nodes);
+	droid_lkm_devtmpfs_initial = atomic_long_read(&droid_lkm_devtmpfs_nodes);
+	droid_lkm_misc_report_live("devtmpfs", "ready", droid_lkm_devtmpfs_detail);
+	droid_lkm_misc_info("devtmpfs ready: %ld nodes\n", droid_lkm_devtmpfs_initial);
 
 	return 0;
 

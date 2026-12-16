@@ -3,11 +3,10 @@
  * Copyright (C) 2026 dere3046
  */
 
-import { PARAMS_SCHEMA } from '../i18n';
+import { PARAMS_SCHEMA } from '../i18n.ts';
 import type {
   BuildFlavor,
   FlavorCapabilities,
-  ParamSpec,
   PidBackendMask,
   ResolvedFlavor,
   StatusSnapshot
@@ -86,20 +85,4 @@ export function harmonizeMainParams(
     next.nsproxy = '0';
   }
   return next;
-}
-
-export function serializeWithEffectiveDefaults(
-  store: Record<string, string>,
-  schema: ParamSpec[],
-  defaults: Record<string, string>
-): string {
-  const out: string[] = [];
-  schema.forEach((item) => {
-    const defVal = defaults[item.key] ?? item.def;
-    const val = store[item.key] ?? defVal;
-    if (val !== defVal && val !== '') {
-      out.push(`${item.key}=${val}`);
-    }
-  });
-  return out.join(' ');
 }

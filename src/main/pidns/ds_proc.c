@@ -404,7 +404,7 @@ int droid_lkm_proc_init(void)
 		droid_lkm_orig_ns_lookup = NULL;
 		return -EBUSY;
 	}
-	droid_lkm_proc_pinned = true;
+	WRITE_ONCE(droid_lkm_proc_pinned, true);
 	droid_lkm_dbg("ns hook is permanent: module pinned (rmmod -> -EBUSY)\n");
 
 	/*
@@ -420,6 +420,11 @@ bool droid_lkm_proc_ready(void)
 	return droid_lkm_nsdir_hook.live;
 }
 
+bool droid_lkm_proc_pin_held(void)
+{
+	return READ_ONCE(droid_lkm_proc_pinned);
+}
+
 void droid_lkm_proc_exit(void)
 {
 	droid_lkm_pidns_sysctl_exit();
@@ -429,7 +434,7 @@ void droid_lkm_proc_exit(void)
 		droid_lkm_orig_ns_lookup = NULL;
 	}
 	if (droid_lkm_proc_pinned) {
-		droid_lkm_proc_pinned = false;
+		WRITE_ONCE(droid_lkm_proc_pinned, false);
 		module_put(THIS_MODULE);
 	}
 }

@@ -102,6 +102,11 @@ static int droid_lkm_features_show(struct seq_file *m, void *v)
 		   droid_lkm_slot_clone_ready() ? "yes" : "no",
 		   droid_lkm_slot_ipc_count(), droid_lkm_slot_ipc_total(),
 		   droid_lkm_slot_ipc32_count(), droid_lkm_slot_ipc_total());
+	/* Independent snapshots, not an unload predicate or a global hook count. */
+	seq_printf(m, "%-20s %-7s proc_pin=%d keepalive=%d unshare_inflight=%u task_ipc_pending=%u\n",
+		   "resources", "snapshot", droid_lkm_proc_pin_held(),
+		   droid_lkm_keepalive_active(), droid_lkm_unshare_inflight(),
+		   droid_lkm_task_ipc_pending());
 	return 0;
 }
 

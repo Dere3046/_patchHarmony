@@ -18,6 +18,7 @@ export interface FlavorCapabilities {
 }
 
 export type ParamType = 'bool' | 'enum' | 'str' | 'num';
+export type ModuleName = 'droid_lkm' | 'droid_lkm_vendor' | 'droid_lkm_misc';
 
 export interface ParamSpec {
   key: string;
@@ -30,7 +31,7 @@ export interface ParamSpec {
 
 export interface ExtraParam {
   id: number;
-  mod: 'droid_lkm' | 'droid_lkm_vendor';
+  mod: ModuleName;
   key: string;
   val: string;
 }
@@ -73,6 +74,32 @@ export interface RuntimeInfo {
   slotsClone: string;
   slotsIpc64: string;
   slotsIpc32: string;
+  pidObjects?: { retained: number; limit: number; bytes: number; busy: number };
+  ipcObjects?: { tracked: number; pending: number; peak: number };
+  resources?: {
+    proc_pin: number;
+    keepalive: number;
+    unshare_inflight: number;
+    task_ipc_pending: number;
+  };
+}
+
+interface MiscRow {
+  state: string;
+  detail: string;
+}
+
+export interface MiscStatus {
+  module?: MiscRow;
+  devtmpfs?: MiscRow;
+  xt?: MiscRow;
+  userns?: MiscRow;
+  selftest?: MiscRow;
+  residency?: MiscRow;
+  skipped?: number;
+  userObjects?: { live: number; limit: number };
+  pending?: number;
+  nodes?: { current?: number; initial: number };
 }
 
 export interface FeaturesData {
@@ -97,7 +124,11 @@ export interface StatusMeta {
   auto: boolean;
   blocked: boolean;
   insmodMark: boolean;
-  mqueueFs: boolean;
+  mqueueFs?: boolean;
+  mqueueMounted?: boolean;
+  devtmpfsFs?: boolean;
+  devtmpfsMounted?: boolean;
+  procEntries?: Record<string, boolean>;
 }
 
 export interface StatusSnapshot {
@@ -106,7 +137,11 @@ export interface StatusSnapshot {
   kos: string[];
   loaded: boolean;
   vendorLoaded: boolean;
-  hasVendorKo: boolean;
+  miscLoaded: boolean;
+  refs?: Partial<Record<ModuleName, number>>;
+  misc: MiscStatus;
+  ghostStats?: Record<string, string>;
+  ddlStats?: Record<string, string>;
   savedConfigText: string;
   activeMainParams: Record<string, string>;
   activeVendorParams: Record<string, string>;
@@ -118,5 +153,6 @@ export interface SavedConfigMap {
   modules: string[];
   droid_lkm: string;
   droid_lkm_vendor: string;
+  droid_lkm_misc: string;
   raw: Record<string, string>;
 }

@@ -132,6 +132,7 @@ chmod_module() {
     chmod 0755 "$MODPATH" "$MODPATH/bin" "$MODPATH"/*.sh
     chmod 0644 "$MODPATH"/module.prop "$MODPATH"/config.conf
     find "$MODPATH"/bin -name '*.ko' -exec chmod 0644 {} \;
+    find "$MODPATH"/bin -name manifest.json -exec chmod 0644 {} \;
     if [ -d "$MODPATH/webroot" ]; then
         find "$MODPATH/webroot" -type d -exec chmod 0755 {} \;
         find "$MODPATH/webroot" -type f -exec chmod 0644 {} \;

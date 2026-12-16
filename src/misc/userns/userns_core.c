@@ -27,6 +27,7 @@
 #define DROID_LKM_USERNS_MAX 1024
 
 static atomic_t droid_lkm_userns_count = ATOMIC_INIT(0);
+static atomic_t droid_lkm_userns_pending = ATOMIC_INIT(0);
 static bool droid_lkm_userns_resident;
 
 static bool userns_reserve(void)
@@ -53,6 +54,7 @@ static __nocfi noinline void droid_lkm_userns_free_work(struct work_struct *work
 
 	if (parent)
 		droid_lkm_userns_put(parent);
+	atomic_dec(&droid_lkm_userns_pending);
 }
 
 static void droid_lkm_userns_free_rcu(struct rcu_head *rcu)
@@ -81,6 +83,8 @@ void droid_lkm_userns_put(struct droid_lkm_userns *u)
 		return;
 
 	droid_lkm_pidns_detach_user_ns(&u->uns);
+	/* Cover both the RCU grace period and the work that releases the inum. */
+	atomic_inc(&droid_lkm_userns_pending);
 	atomic_dec(&droid_lkm_userns_count);
 	droid_lkm_userns_queue_rcu_free(u);
 }
@@ -279,6 +283,11 @@ static void droid_lkm_userns_objects_detail(char *buf, size_t size)
 		  DROID_LKM_USERNS_MAX);
 }
 
+static DROID_LKM_ENTRY void droid_lkm_userns_cleanup_detail(char *buf, size_t size)
+{
+	scnprintf(buf, size, "pending=%d", atomic_read(&droid_lkm_userns_pending));
+}
+
 /*
  * why the module cannot be unloaded once the fake user namespace is offered. the counts
  * this module owns are already safe: credentials and owned namespaces (mnt/uts/net/
@@ -382,6 +391,8 @@ int droid_lkm_userns_init(void)
 	/* after the sample, so a namespace it left behind is already counted */
 	droid_lkm_misc_report_live("userns objects", "ready",
 				   droid_lkm_userns_objects_detail);
+	droid_lkm_misc_report_live("userns cleanup", "ready",
+				   droid_lkm_userns_cleanup_detail);
 
 	return 0;
 }

@@ -26,6 +26,27 @@
 PID 命名空间保留到重启。每次启动全局累计上限为 4096 个，达到上限后新建返回 `ENOSPC`。
 长期运行时可查看 `/proc/droid_lkm/features` 中的 `pidns objects`。
 
+## 配置与只读诊断
+
+WebUI 按所选 KMI 展示可用模块。开关控制下次加载，已加载标记和功能状态来自运行中的内核。
+启用 `droid_lkm_misc` 需要主模块；可分别配置 `devtmpfs`、`xt`、`userns`。当前 KMI
+缺少可选模块时跳过加载，保留配置。刷新状态不会初始化或覆盖配置文件。
+
+- `/proc/droid_lkm/features`：PID 保留量、IPC 跟踪量和待回收量与就绪状态分开显示。
+  `resources` 中的 `proc_pin` 和 `keepalive` 是两种不同的引用；`unshare_inflight`
+  只覆盖受计数的 unshare 槽路径，`task_ipc_pending` 包括正在清理的任务 IPC。
+- `/proc/droid_lkm_misc/status`：`userns objects`、`userns cleanup`（RCU 和后续工作）
+  和常驻原因分别报告。自检出现 `skipped` 表示未完整验证。devtmpfs 节点数区分当前值和初始值。
+- `/sys/module/droid_lkm_vendor/parameters/{ghost_stats,ddl_stats}`：只读状态、实际路由
+  与慢分支累计次数（找回、占位、越界跳过）。DDL 缺少厂商符号时为 `absent`。
+
+这些值是独立快照，**归零不代表可以卸载**。挂载状态只反映 WebUI 命令所在的命名空间，
+按名检查只验证 proc 条目可见性。旧模块未提供的指标不会推断为零。
+
+打包主机需安装 `readelf`。每个变体的 `bin/<KMI>/manifest.json` 记录包内实际模块的
+SHA-256、GNU Build ID（缺失时为 `null`）和 vermagic。可用 Node.js 22.6+ 运行
+`npm --prefix webui test` 做离线回归。
+
 ## 贡献者
 
 见 [CONTRIBUTORS.md](CONTRIBUTORS.md)。

@@ -40,5 +40,6 @@ void droid_lkm_pidns_detach_user_ns(struct user_namespace *uns);
 int droid_lkm_proc_init(void);
 void droid_lkm_proc_exit(void);
 bool droid_lkm_proc_ready(void);
+bool droid_lkm_proc_pin_held(void);
 
 #endif

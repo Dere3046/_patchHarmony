@@ -1234,6 +1234,11 @@ void droid_lkm_slot_exit(void)
 	sc_exit();
 }
 
+unsigned int droid_lkm_unshare_inflight(void)
+{
+	return atomic_read(&droid_lkm_slot_inflight);
+}
+
 bool droid_lkm_slot_ready(void)
 {
 	return READ_ONCE(droid_lkm_unshare_hook.live) &&

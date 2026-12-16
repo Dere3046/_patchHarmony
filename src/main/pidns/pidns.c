@@ -552,6 +552,11 @@ void droid_lkm_reset_task_ns_refs(void)
 
 static atomic_t droid_lkm_keepalive_held = ATOMIC_INIT(0);
 
+bool droid_lkm_keepalive_active(void)
+{
+	return atomic_read(&droid_lkm_keepalive_held) != 0;
+}
+
 static void droid_lkm_reaper_wake(void)
 {
 	/* publish queue changes even when coalescing with an earlier wake */

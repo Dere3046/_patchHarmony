@@ -3,7 +3,7 @@
  * Copyright (C) 2026 dere3046
  */
 
-import { PARAMS_SCHEMA } from '../i18n';
+import { PARAMS_SCHEMA } from '../i18n.ts';
 import type {
   FeaturesData,
   LogKind,
@@ -12,8 +12,26 @@ import type {
   ScenarioKey,
   StatusSnapshot
 } from '../types';
-import { getCompiledFlavor } from '../variants/flavor';
-import { parseSavedConfig } from './parser';
+import { getCompiledFlavor } from '../variants/flavor.ts';
+import { hasKo, parseMiscStatus, parseSavedConfig, selectKmi } from './parser.ts';
+
+function mockBool(v?: string): boolean {
+  return /^(1|y|true|on)$/i.test(String(v ?? '').trim());
+}
+
+function mockMisc(params = '') {
+  const opts = kvToObj(params, { userns: '1', devtmpfs: '1', xt: '1' });
+  return parseMiscStatus([
+    'module ready droid_lkm_misc abi 1',
+    mockBool(opts.xt) ? 'xt ready' : 'xt off xt=0',
+    mockBool(opts.devtmpfs) ? 'devtmpfs ready 656 nodes, fs registered, initial=655' : 'devtmpfs off devtmpfs=0',
+    ...(mockBool(opts.userns)
+      ? ['userns ready', 'userns residency resident rmmod -EBUSY: ns inodes are not revocable',
+        'userns objects ready 0 live of 1024', 'userns cleanup ready pending=0',
+        'userns selftest ready 1 skipped (no init caps in a kthread)']
+      : ['userns off userns=0'])
+  ]);
+}
 
 function kvToObj(str: string, base: Record<string, string>): Record<string, string> {
   const out = { ...base };
@@ -60,6 +78,9 @@ function makeFullFeatures(backends: PidBackendMask = 'main', impl: 'main' | 'nat
       pidns: 'ready',
       pidnsImpl: impl,
       pidnsBackends: backends,
+      pidObjects: impl === 'main' ? { retained: 3, limit: 4096, bytes: 184, busy: 1 } : undefined,
+      ipcObjects: { tracked: 1, pending: 0, peak: 1 },
+      resources: { proc_pin: 1, keepalive: 0, unshare_inflight: 0, task_ipc_pending: 0 },
       nsproxy: impl === 'native' ? '1' : '0',
       ipcns: 'ready',
       mqueueFs: 'up',
@@ -97,14 +118,22 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
         auto: true,
         blocked: false,
         insmodMark: false,
-        mqueueFs: true
+        mqueueFs: true,
+        mqueueMounted: false,
+        devtmpfsFs: true,
+        devtmpfsMounted: false,
+        procEntries: { pid: true, pid_for_children: true, ipc: true, user: true, uid_map: true, gid_map: true, setgroups: true }
       },
       kmis: ['android16-6.12'],
-      kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko'],
+      kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko', 'droid_lkm_misc.ko'],
       loaded: true,
       vendorLoaded: true,
-      hasVendorKo: true,
-      savedConfigText: 'modules=droid_lkm droid_lkm_vendor',
+      miscLoaded: true,
+      refs: { droid_lkm: 2, droid_lkm_misc: 2, droid_lkm_vendor: 0 },
+      misc: mockMisc(),
+      ghostStats: { state: 'active', route: 'text', recovered: '2', sentinel: '5' },
+      ddlStats: { state: 'absent', route: 'none', bounds_skips: '0' },
+      savedConfigText: 'modules=droid_lkm droid_lkm_vendor droid_lkm_misc\ndroid_lkm_misc=userns=1',
       activeMainParams: { route: '0', gate: '0', mqueue: '1', nspid: '1', pid_impl: baseImpl },
       activeVendorParams: { ghost: '1', ghost_match: 'oplus_' },
       features: fullFeatures
@@ -127,7 +156,8 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko'],
       loaded: true,
       vendorLoaded: true,
-      hasVendorKo: true,
+      miscLoaded: false,
+      misc: {},
       savedConfigText:
         'modules=droid_lkm droid_lkm_vendor\ndroid_lkm=route=2 gate=1 nspid_append=1 degrade=1 verbose=1',
       activeMainParams: {
@@ -192,7 +222,8 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       kos: ['droid_lkm.ko'],
       loaded: true,
       vendorLoaded: false,
-      hasVendorKo: false,
+      miscLoaded: false,
+      misc: {},
       savedConfigText: 'modules=droid_lkm\ndroid_lkm=degrade=1',
       activeMainParams: { degrade: '1', pid_impl: baseImpl },
       activeVendorParams: {},
@@ -207,6 +238,9 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
         hooks: [],
         runtime: {
           ...fullFeatures.runtime,
+          pidObjects: undefined,
+          ipcObjects: undefined,
+          resources: undefined,
           degrade: 'yes',
           pidns: 'off',
           ipcns: 'off',
@@ -235,11 +269,13 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
         insmodMark: false,
         mqueueFs: false
       },
-      kmis: ['android12-5.10', 'android13-5.10'],
-      kos: ['droid_lkm.ko'],
+      kmis: ['android12-5.10', 'android13-5.10', 'android15-6.6'],
+      kos: ['android12-5.10/droid_lkm.ko', 'android13-5.10/droid_lkm.ko',
+        'android15-6.6/droid_lkm.ko', 'android15-6.6/droid_lkm_vendor.ko', 'android15-6.6/droid_lkm_misc.ko'],
       loaded: false,
       vendorLoaded: false,
-      hasVendorKo: false,
+      miscLoaded: false,
+      misc: {},
       savedConfigText: 'modules=droid_lkm',
       activeMainParams: {},
       activeVendorParams: {},
@@ -260,10 +296,11 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
         mqueueFs: false
       },
       kmis: ['android16-6.12'],
-      kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko'],
+      kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko', 'droid_lkm_misc.ko'],
       loaded: false,
       vendorLoaded: false,
-      hasVendorKo: true,
+      miscLoaded: false,
+      misc: {},
       savedConfigText: 'modules=droid_lkm droid_lkm_vendor',
       activeMainParams: {},
       activeVendorParams: {},
@@ -286,7 +323,8 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
     kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko'],
     loaded: false,
     vendorLoaded: false,
-    hasVendorKo: true,
+    miscLoaded: false,
+    misc: {},
     savedConfigText: 'modules=droid_lkm droid_lkm_vendor',
     activeMainParams: {},
     activeVendorParams: {},
@@ -386,8 +424,15 @@ class MockBackend {
     if (backends === 'main') parsedMain.pid_impl = 'main';
     const activeImpl: 'main' | 'native' = parsedMain.pid_impl === 'native' ? 'native' : 'main';
 
-    snap.loaded = conf.modules.includes('droid_lkm');
-    snap.vendorLoaded = snap.hasVendorKo && conf.modules.includes('droid_lkm_vendor');
+    const mainIdx = conf.modules.indexOf('droid_lkm');
+    const miscIdx = conf.modules.indexOf('droid_lkm_misc');
+    snap.loaded = mainIdx >= 0;
+    const kmi = selectKmi(snap.kmis, conf.kmi, snap.meta.kmi);
+    snap.vendorLoaded = hasKo(snap.kos, kmi, 'droid_lkm_vendor') && conf.modules.includes('droid_lkm_vendor');
+    snap.miscLoaded = snap.loaded && miscIdx > mainIdx && hasKo(snap.kos, kmi, 'droid_lkm_misc');
+    snap.misc = snap.miscLoaded ? mockMisc(conf.droid_lkm_misc) : {};
+    snap.meta.mqueueFs = snap.loaded;
+    snap.meta.devtmpfsFs = snap.misc.devtmpfs?.state === 'ready';
     snap.activeMainParams = parsedMain;
     snap.activeVendorParams = kvToObj(conf.droid_lkm_vendor, defVendor);
     snap.features = snap.loaded ? makeFullFeatures(backends, activeImpl) : null;

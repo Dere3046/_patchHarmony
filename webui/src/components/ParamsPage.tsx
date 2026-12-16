@@ -3,33 +3,24 @@
  * Copyright (C) 2026 dere3046
  */
 
+import { extraParamError, fixMiscOrder, miscOrderError, setModule, type ConfigForm } from '../api/config';
+import { hasKo, MODULES } from '../api/parser';
 import { getLangStrings, PARAMS_SCHEMA } from '../i18n';
-import type { ExtraParam, Lang, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
+import type { Lang, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
 import { CloseIcon } from './Icons';
+import { KmiSelect } from './KmiSelect';
 import { MduiSegmentedGroup, MduiSwitch } from './MduiControls';
 
 interface ParamsPageProps {
   lang: Lang;
   snapshot: StatusSnapshot;
   busy: boolean;
-  selectedKmi: string;
+  form: ConfigForm;
+  onChange: (next: ConfigForm) => void;
   activeBackends: PidBackendMask;
   effectiveMainDefs: Record<string, string>;
-  modMainEnabled: boolean;
-  modVendorEnabled: boolean;
-  formMain: Record<string, string>;
-  formVendor: Record<string, string>;
-  extraParams: ExtraParam[];
   previewText: string;
   unsaved: boolean;
-  onSelectKmi: (kmi: string) => void;
-  onToggleModMain: (v: boolean) => void;
-  onToggleModVendor: (v: boolean) => void;
-  onChangeMain: (key: string, val: string) => void;
-  onChangeVendor: (key: string, val: string) => void;
-  onAddExtra: () => void;
-  onRemoveExtra: (id: number) => void;
-  onUpdateExtra: (id: number, field: 'mod' | 'key' | 'val', value: string) => void;
   onResetDefaults: () => void;
   onInstallOnce: () => void;
   onSaveConfig: () => void;
@@ -39,33 +30,45 @@ export function ParamsPage({
   lang,
   snapshot,
   busy,
-  selectedKmi,
+  form,
+  onChange,
   activeBackends,
   effectiveMainDefs,
-  modMainEnabled,
-  modVendorEnabled,
-  formMain,
-  formVendor,
-  extraParams,
   previewText,
   unsaved,
-  onSelectKmi,
-  onToggleModMain,
-  onToggleModVendor,
-  onChangeMain,
-  onChangeVendor,
-  onAddExtra,
-  onRemoveExtra,
-  onUpdateExtra,
   onResetDefaults,
   onInstallOnce,
   onSaveConfig
 }: ParamsPageProps) {
   const dict = getLangStrings(lang);
   const zh = lang === 'zh';
-  const availCount = snapshot.hasVendorKo ? 2 : 1;
+  const { kmi: selectedKmi, modules, extras: extraParams, values } = form;
+  const formMain = values.droid_lkm;
+  const available = (mod: ModuleName) => hasKo(snapshot.kos, selectedKmi, mod);
+  const availCount = MODULES.filter(available).length;
   const availText = zh ? `${availCount} 个可用模块` : `${availCount} available`;
   const multiKmi = snapshot.kmis.length > 1;
+  const hasSelection = MODULES.some((mod) => available(mod) && modules.includes(mod));
+  const loadedBadge = (loaded: boolean) =>
+    loaded && <span className="chip chip-info">{dict.badges.loaded}</span>;
+  const orderIssue = miscOrderError(modules);
+  const extraIssue = extraParamError(extraParams);
+  const mainPinnedByMisc = modules.includes('droid_lkm_misc') && !orderIssue;
+  const canSubmit = hasSelection && !orderIssue && !extraIssue;
+  const onSelectKmi = (kmi: string) => onChange({ ...form, kmi });
+  const changeParam = (mod: ModuleName) => (key: string, val: string) => {
+    const next = { ...values[mod], [key]: val };
+    if (mod === 'droid_lkm' && key === 'pid_impl' && val !== 'native') next.nsproxy = '0';
+    onChange({ ...form, values: { ...values, [mod]: next } });
+  };
+  const onAddExtra = () => {
+    const id = Math.min(0, ...extraParams.map((p) => p.id)) - 1;
+    onChange({ ...form, extras: [...extraParams, { id, mod: 'droid_lkm', key: '', val: '' }] });
+  };
+  const onRemoveExtra = (id: number) =>
+    onChange({ ...form, extras: extraParams.filter((p) => p.id !== id) });
+  const onUpdateExtra = (id: number, field: 'mod' | 'key' | 'val', value: string) =>
+    onChange({ ...form, extras: extraParams.map((p) => (p.id === id ? { ...p, [field]: value } : p)) });
 
   const isOptionDisabled = (item: ParamSpec, optVal: string) => {
     if (item.key !== 'pid_impl') return false;
@@ -101,7 +104,7 @@ export function ParamsPage({
     list: ParamSpec[],
     store: Record<string, string>,
     defaults: Record<string, string>,
-    onChange: (k: string, v: string) => void
+    update: (k: string, v: string) => void
   ) =>
     list.map((item) => {
       const defVal = defaults[item.key] ?? item.def;
@@ -125,12 +128,12 @@ export function ParamsPage({
             <MduiSwitch
               checked={val === '1'}
               disabled={disabled}
-              onChange={(checked) => onChange(item.key, checked ? '1' : '0')}
+              onChange={(checked) => update(item.key, checked ? '1' : '0')}
             />
           )}
 
           {item.type === 'enum' && item.opts && (
-            <MduiSegmentedGroup value={val} onChange={(next) => onChange(item.key, next)}>
+            <MduiSegmentedGroup value={val} onChange={(next) => update(item.key, next)}>
               {item.opts[lang].map(([optVal, optLabel]) => (
                 <mdui-segmented-button
                   key={optVal}
@@ -148,7 +151,7 @@ export function ParamsPage({
               type="text"
               className={`text-input ${item.type === 'num' ? 'num' : ''}`}
               value={val}
-              onChange={(e) => onChange(item.key, e.target.value)}
+              onChange={(e) => update(item.key, e.target.value)}
             />
           )}
         </div>
@@ -171,66 +174,70 @@ export function ParamsPage({
               </div>
               <div className="row-desc">{dict.kmiSelectDesc}</div>
             </div>
-            {snapshot.kmis.length <= 3 ? (
-              <MduiSegmentedGroup value={selectedKmi} onChange={onSelectKmi}>
-                {snapshot.kmis.map((k) => (
-                  <mdui-segmented-button key={k} value={k}>
-                    {k}
-                  </mdui-segmented-button>
-                ))}
-              </MduiSegmentedGroup>
-            ) : (
-              <select
-                className="select-pill"
-                value={selectedKmi}
-                onChange={(e) => onSelectKmi(e.target.value)}
-              >
-                {snapshot.kmis.map((k) => (
-                  <option key={k} value={k}>
-                    {k}
-                  </option>
-                ))}
-              </select>
-            )}
+            <KmiSelect options={snapshot.kmis} value={selectedKmi} onChange={onSelectKmi} disabled={busy} />
           </div>
         )}
         <div className="row">
           <div className="row-info">
             <div className="row-label">
               <span>{dict.mainModLabel}</span>
+              {loadedBadge(snapshot.loaded)}
               {activeBackends === 'native' && <span className="chip chip-ok">native</span>}
               {activeBackends === 'both' && <span className="chip chip-info">main&amp;native</span>}
             </div>
             <div className="row-desc">{dict.mainModDesc}</div>
           </div>
-          <MduiSwitch checked={modMainEnabled} onChange={onToggleModMain} />
-        </div>
-        <div className="row">
-          <div className="row-info">
-            <div className="row-label">{dict.vendorModLabel}</div>
-            <div className="row-desc">{dict.vendorModDesc}</div>
-          </div>
           <MduiSwitch
-            checked={snapshot.hasVendorKo && modVendorEnabled}
-            disabled={!snapshot.hasVendorKo}
-            onChange={onToggleModVendor}
+            checked={modules.includes('droid_lkm')}
+            disabled={busy || !available('droid_lkm') || mainPinnedByMisc}
+            onChange={(on) => onChange(setModule(form, 'droid_lkm', on))}
           />
         </div>
+        {(['droid_lkm_vendor', 'droid_lkm_misc'] as const).map((mod) => {
+          const misc = mod === 'droid_lkm_misc';
+          return (
+            <div className="row" key={mod}>
+              <div className="row-info">
+                <div className="row-label">
+                  {misc ? dict.miscModLabel : dict.vendorModLabel}
+                  {loadedBadge(misc ? snapshot.miscLoaded : snapshot.vendorLoaded)}
+                </div>
+                <div className="row-desc">
+                  {!available(mod) ? dict.missingKo : misc ? dict.miscModDesc : dict.vendorModDesc}
+                </div>
+              </div>
+              <MduiSwitch
+                checked={modules.includes(mod)}
+                disabled={busy || !available(mod) || (misc && !available('droid_lkm'))}
+                onChange={(on) => onChange(setModule(form, mod, on))}
+              />
+            </div>
+          );
+        })}
       </div>
 
       <div className="card">
         <div className="card-title">
           <span>{dict.commonParamsTitle}</span>
         </div>
-        {renderGroup(PARAMS_SCHEMA.common, formMain, effectiveMainDefs, onChangeMain)}
+        {renderGroup(PARAMS_SCHEMA.common, formMain, effectiveMainDefs, changeParam('droid_lkm'))}
       </div>
 
-      {snapshot.hasVendorKo && (
+      {available('droid_lkm_vendor') && (
         <div className="card">
           <div className="card-title">
             <span>{dict.vendorParamsTitle}</span>
           </div>
-          {renderGroup(PARAMS_SCHEMA.vendor, formVendor, {}, onChangeVendor)}
+          {renderGroup(PARAMS_SCHEMA.vendor, values.droid_lkm_vendor, {}, changeParam('droid_lkm_vendor'))}
+        </div>
+      )}
+
+      {available('droid_lkm_misc') && (
+        <div className="card">
+          <div className="card-title">
+            <span>{dict.miscParamsTitle}</span>
+          </div>
+          {renderGroup(PARAMS_SCHEMA.misc, values.droid_lkm_misc, {}, changeParam('droid_lkm_misc'))}
         </div>
       )}
 
@@ -240,7 +247,7 @@ export function ParamsPage({
           <span className="chip chip-warn">{dict.advancedTag}</span>
         </summary>
         <div className="fold-body">
-          {renderGroup(PARAMS_SCHEMA.diag, formMain, effectiveMainDefs, onChangeMain)}
+          {renderGroup(PARAMS_SCHEMA.diag, formMain, effectiveMainDefs, changeParam('droid_lkm'))}
         </div>
       </details>
 
@@ -262,12 +269,11 @@ export function ParamsPage({
                 <select
                   className="select-pill"
                   value={item.mod}
-                  onChange={(e) =>
-                    onUpdateExtra(item.id, 'mod', e.target.value as 'droid_lkm' | 'droid_lkm_vendor')
-                  }
+                  onChange={(e) => onUpdateExtra(item.id, 'mod', e.target.value)}
                 >
-                  <option value="droid_lkm">droid_lkm</option>
-                  {snapshot.hasVendorKo && <option value="droid_lkm_vendor">droid_lkm_vendor</option>}
+                  {MODULES.filter((mod) => available(mod) || mod === item.mod).map((mod) => (
+                    <option key={mod} disabled={!available(mod)} value={mod}>{mod}</option>
+                  ))}
                 </select>
                 <input
                   type="text"
@@ -297,6 +303,24 @@ export function ParamsPage({
         )}
 
         <div className="preview-box">{previewText}</div>
+        {!hasSelection && <div className="row-desc">{dict.emptyMods}</div>}
+        {orderIssue && (
+          <div className="row" style={{ flexWrap: 'wrap', gap: '8px' }}>
+            <div className="row-info">
+              <div className="row-desc">
+                {orderIssue === 'missing-main' ? dict.miscNeedsMain : dict.miscOrderWrong}
+              </div>
+            </div>
+            <mdui-button variant="tonal" disabled={busy} onClick={() => onChange(fixMiscOrder(form))}>
+              {dict.fixOrderBtn}
+            </mdui-button>
+          </div>
+        )}
+        {extraIssue && (
+          <div className="row-desc">
+            {extraIssue === 'whitespace' ? dict.extraBadChars : dict.extraDupKey}
+          </div>
+        )}
 
         <div className="action-bar">
           <mdui-button variant="outlined" disabled={busy} onClick={onResetDefaults}>
@@ -304,12 +328,12 @@ export function ParamsPage({
           </mdui-button>
           <mdui-button
             variant="tonal"
-            disabled={snapshot.loaded || snapshot.meta.blocked || busy}
+            disabled={!canSubmit || snapshot.loaded || snapshot.meta.blocked || busy}
             onClick={onInstallOnce}
           >
             {dict.runTempBtn}
           </mdui-button>
-          <mdui-button variant="filled" disabled={busy} onClick={onSaveConfig}>
+          <mdui-button variant="filled" disabled={!canSubmit || busy} onClick={onSaveConfig}>
             {dict.saveBtn}
           </mdui-button>
         </div>

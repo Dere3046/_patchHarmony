@@ -36,13 +36,14 @@ detect_modules() {
         name=${f##*/}
         name=${name%.ko}
         [ "$name" = "droid_lkm" ] && continue
+        case " $mods " in *" $name "*) continue ;; esac
         mods="${mods:+$mods }$name"
     done
     printf '%s\n' "$mods"
 }
 
 has_modules() {
-    [ -f "$1" ] && grep -q '^modules=[^[:space:]]' "$1" 2>/dev/null
+    [ -f "$1" ] && [ -n "$(conf_get modules "$1" | tr -d ' \t\r')" ]
 }
 
 strip_param_tok() {
@@ -97,7 +98,9 @@ find_ko() {
     local kmi=${2:-}
     local release ver tag
 
-    if [ -n "$kmi" ] && [ -f "$MODDIR/bin/$kmi/$mod.ko" ]; then
+    # Missing optional modules are not interchangeable across KMI directories.
+    if [ -n "$kmi" ] && [ -d "$MODDIR/bin/$kmi" ]; then
+        [ -f "$MODDIR/bin/$kmi/$mod.ko" ] || return 1
         printf '%s\n' "$MODDIR/bin/$kmi/$mod.ko"
         return 0
     fi
@@ -105,18 +108,21 @@ find_ko() {
     release=$(uname -r)
     ver=$(printf '%s' "$release" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
     tag=$(printf '%s' "$release" | sed -n 's/.*\(android[0-9][0-9]*\).*/\1/p')
-    if [ -n "$tag" ] && [ -n "$ver" ] && [ -f "$MODDIR/bin/$tag-$ver/$mod.ko" ]; then
+    if [ -n "$tag" ] && [ -n "$ver" ] && [ -d "$MODDIR/bin/$tag-$ver" ]; then
+        [ -f "$MODDIR/bin/$tag-$ver/$mod.ko" ] || return 1
         printf '%s\n' "$MODDIR/bin/$tag-$ver/$mod.ko"
         return 0
     fi
     if [ -n "$ver" ]; then
         local match_cnt=0 match_p="" f
-        for f in "$MODDIR"/bin/*-"$ver"/"$mod".ko; do
+        # Count matching payloads, not copies of one optional module.
+        for f in "$MODDIR"/bin/*-"$ver"/droid_lkm.ko; do
             [ -f "$f" ] || continue
             match_cnt=$((match_cnt + 1))
-            match_p=$f
+            match_p=${f%/*}/$mod.ko
         done
         if [ "$match_cnt" -eq 1 ]; then
+            [ -f "$match_p" ] || return 1
             printf '%s\n' "$match_p"
             return 0
         fi
@@ -126,12 +132,13 @@ find_ko() {
     fi
 
     local any_cnt=0 any_p="" f
-    for f in "$MODDIR"/bin/*/"$mod".ko; do
+    for f in "$MODDIR"/bin/*/droid_lkm.ko; do
         [ -f "$f" ] || continue
         any_cnt=$((any_cnt + 1))
-        any_p=$f
+        any_p=${f%/*}/$mod.ko
     done
     if [ "$any_cnt" -eq 1 ]; then
+        [ -f "$any_p" ] || return 1
         printf '%s\n' "$any_p"
         return 0
     fi

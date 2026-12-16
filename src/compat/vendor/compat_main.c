@@ -16,6 +16,26 @@
 #include "ddl_hit.h"
 #include "vendor_syms.h"
 
+/* 0444 covers sysfs. The module loader can still call .set on an argument. */
+static DROID_LKM_ENTRY int dlc_stats_readonly(const char *val, const struct kernel_param *kp)
+{
+	return -EPERM;
+}
+
+static const struct kernel_param_ops dlc_ghost_stats_ops = {
+	.set = dlc_stats_readonly,
+	.get = dlc_ghost_stats_get,
+};
+module_param_cb(ghost_stats, &dlc_ghost_stats_ops, NULL, 0444);
+MODULE_PARM_DESC(ghost_stats, "read-only ghost state, route and fallback counts");
+
+static const struct kernel_param_ops dlc_ddl_stats_ops = {
+	.set = dlc_stats_readonly,
+	.get = dlc_ddl_stats_get,
+};
+module_param_cb(ddl_stats, &dlc_ddl_stats_ops, NULL, 0444);
+MODULE_PARM_DESC(ddl_stats, "read-only DDL state, route and bounds skips");
+
 static unsigned long __nocfi dlc_hk_resolve(const char *name)
 {
 	return ds_compat_sym(name);

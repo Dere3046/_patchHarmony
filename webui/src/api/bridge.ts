@@ -4,8 +4,9 @@
  */
 
 import type { LogKind, ResolvedFlavor, ScenarioKey, StatusSnapshot } from '../types';
-import { mockBackend } from './mock';
-import { parseStatusOutput } from './parser';
+import { mockBackend } from './mock.ts';
+import { parseStatusOutput } from './parser.ts';
+import { CAPABILITY_PROBE } from './probe.ts';
 
 interface KsuInterface {
   exec(cmd: string, options: string, callback: string): void;
@@ -105,27 +106,10 @@ export async function fetchStatus(): Promise<StatusSnapshot> {
     return mockBackend.getStatus();
   }
   const script = [
-    'mkdir -p "$DATA"',
-    'if ! grep -q "^modules=[^[:space:]]" "$DATA/config.conf" 2>/dev/null; then',
-    '  if grep -q "^modules=[^[:space:]]" "$MODDIR/config.conf" 2>/dev/null; then',
-    '    cp -f "$MODDIR/config.conf" "$DATA/config.conf" && chmod 0644 "$DATA/config.conf"',
-    '  else',
-    '    MODS=""',
-    '    FIRST_KMI=""',
-    '    for d in "$MODDIR"/bin/*; do',
-    '      [ -d "$d" ] || continue',
-    '      FIRST_KMI=${d##*/}',
-    '      break',
-    '    done',
-    '    for f in "$MODDIR"/bin/"$FIRST_KMI"/droid_lkm.ko; do [ -f "$f" ] && MODS="droid_lkm"; break; done',
-    '    for f in "$MODDIR"/bin/"$FIRST_KMI"/droid_lkm_vendor.ko; do [ -f "$f" ] && { MODS="${MODS:+$MODS }droid_lkm_vendor"; break; }; done',
-    '    if [ -n "$MODS" ]; then',
-    '      printf "modules=%s\\n" "$MODS" > "$DATA/config.conf" && chmod 0644 "$DATA/config.conf"',
-    '    fi',
-    '  fi',
-    'fi',
-    'CFG=""',
-    'if [ -f "$DATA/config.conf" ]; then CFG="$DATA/config.conf"; elif [ -f "$MODDIR/config.conf" ]; then CFG="$MODDIR/config.conf"; fi',
+    // Refresh must not provision, repair or overwrite any files.
+    'CFG="$DATA/config.conf"',
+    'has_mods() { [ -f "$1" ] && [ -n "$(sed -n "s/^modules=//p" "$1" 2>/dev/null | tail -n 1 | tr -d " \\t\\r")" ]; }',
+    'if ! has_mods "$CFG" && has_mods "$MODDIR/config.conf"; then CFG="$MODDIR/config.conf"; fi',
     'REL=$(uname -r)',
     'VER=$(printf "%s" "$REL" | sed -n "s/^\\([0-9][0-9]*\\.[0-9][0-9]*\\).*/\\1/p")',
     'TAG=$(printf "%s" "$REL" | sed -n "s/.*\\(android[0-9][0-9]*\\).*/\\1/p")',
@@ -152,7 +136,6 @@ export async function fetchStatus(): Promise<StatusSnapshot> {
     '[ -f "$DATA/auto" ] && AUTO=1 || AUTO=0',
     '[ -f "$DATA/blocked" ] && BLOCKED=1 || BLOCKED=0',
     '[ -f "$DATA/insmod" ] && MARK=1 || MARK=0',
-    'grep -q "[[:space:]]mqueue$" /proc/filesystems 2>/dev/null && MQ=1 || MQ=0',
     'echo "###PHDROID:meta###"',
     'printf "release=%s\\n" "$REL"',
     'printf "kmi=%s\\n" "$KMI"',
@@ -162,19 +145,22 @@ export async function fetchStatus(): Promise<StatusSnapshot> {
     'printf "auto=%s\\n" "$AUTO"',
     'printf "blocked=%s\\n" "$BLOCKED"',
     'printf "insmod_mark=%s\\n" "$MARK"',
-    'printf "mqueue_fs=%s\\n" "$MQ"',
+    CAPABILITY_PROBE,
     'echo "###PHDROID:kmis###"',
     'for d in "$MODDIR"/bin/*; do [ -d "$d" ] && printf "%s\\n" "${d##*/}"; done',
     'echo "###PHDROID:kos###"',
-    'for f in "$MODDIR"/bin/*/*.ko; do [ -f "$f" ] && printf "%s\\n" "${f##*/}"; done | sort -u',
+    'for f in "$MODDIR"/bin/*/*.ko; do [ -f "$f" ] && printf "%s\\n" "${f#"$MODDIR"/bin/}"; done',
     'echo "###PHDROID:modules###"',
     'grep -E "^droid_lkm(_vendor|_misc)? " /proc/modules 2>/dev/null || true',
     'echo "###PHDROID:config###"',
-    '[ -n "$CFG" ] && [ -f "$CFG" ] && cat "$CFG"',
+    '[ -f "$CFG" ] && cat "$CFG"',
+    'echo',
     'echo "###PHDROID:params_droid_lkm###"',
     'for p in /sys/module/droid_lkm/parameters/*; do [ -e "$p" ] && printf "%s=%s\\n" "${p##*/}" "$(cat "$p" 2>/dev/null)"; done',
     'echo "###PHDROID:params_droid_lkm_vendor###"',
-    'for p in /sys/module/droid_lkm_vendor/parameters/*; do [ -e "$p" ] && printf "%s=%s\\n" "${p##*/}" "$(cat "$p" 2>/dev/null)"; done',
+    'for n in ghost ghost_match ghost_stats ddl_stats; do p=/sys/module/droid_lkm_vendor/parameters/$n; [ -r "$p" ] && printf "%s=%s\\n" "$n" "$(cat "$p" 2>/dev/null)"; done',
+    'echo "###PHDROID:misc###"',
+    '[ -r /proc/droid_lkm_misc/status ] && cat /proc/droid_lkm_misc/status 2>/dev/null || true',
     'echo "###PHDROID:features###"',
     '[ -r /proc/droid_lkm/features ] && cat /proc/droid_lkm/features 2>/dev/null || true'
   ].join('\n');
@@ -187,7 +173,7 @@ export async function setAutoBoot(enable: boolean): Promise<void> {
     mockBackend.setAuto(enable);
     return;
   }
-  const op = enable ? ': > "$DATA/auto"' : 'rm -f "$DATA/auto"';
+  const op = enable ? 'mkdir -p "$DATA" && : > "$DATA/auto" || exit 1' : 'rm -f "$DATA/auto"';
   const msg = enable ? '[ctl] auto enabled' : '[ctl] auto disabled';
   await runRootShell([op, appendLogShell(msg)].join('\n'));
 }
@@ -211,8 +197,8 @@ export async function saveConfigText(configText: string): Promise<void> {
       'mkdir -p "$DATA"',
       'TMP="$DATA/config.conf.tmp.$$"',
       `printf '%s\\n' ${quoted} > "$TMP"`,
-      'grep -q "^modules=" "$TMP" 2>/dev/null || { rm -f "$TMP"; echo "invalid config missing modules" >&2; exit 1; }',
-      'chmod 0644 "$TMP" && mv -f "$TMP" "$DATA/config.conf"',
+      '[ -n "$(sed -n "s/^modules=//p" "$TMP" 2>/dev/null | tail -n 1 | tr -d " \\t\\r")" ] || { rm -f "$TMP"; echo "invalid config missing modules" >&2; exit 1; }',
+      'chmod 0644 "$TMP" && mv -f "$TMP" "$DATA/config.conf" || exit 1',
       appendLogShell('[ctl] config saved')
     ].join('\n')
   );

@@ -59,7 +59,19 @@ static typeof(&__module_address) dlc_module_address;
 static struct ds_hook dlc_ftbv_hook;
 static struct task_struct *dlc_ghost_task;
 static bool dlc_ghost_ready;
-static atomic_t dlc_ghost_hits = ATOMIC_INIT(0);
+static atomic64_t dlc_ghost_recovered = ATOMIC64_INIT(0);
+static atomic64_t dlc_ghost_sentinel = ATOMIC64_INIT(0);
+
+DROID_LKM_ENTRY int dlc_ghost_stats_get(char *buf, const struct kernel_param *kp)
+{
+	bool active = READ_ONCE(dlc_ghost_ready) && READ_ONCE(dlc_ftbv_hook.live);
+	const char *state = !dlc_ghost_enable ? "off" : active ? "active" : "inactive";
+	const char *route = active ? ds_hook_route_name(READ_ONCE(dlc_ftbv_hook.route)) : "none";
+
+	return scnprintf(buf, PAGE_SIZE, "state=%s route=%s recovered=%lld sentinel=%lld\n",
+			 state, route, (long long)atomic64_read(&dlc_ghost_recovered),
+			 (long long)atomic64_read(&dlc_ghost_sentinel));
+}
 
 /* Hot-path Midas fixed page & 4-entry page ring for multi-page/other callers */
 static unsigned long dlc_midas_page;
@@ -187,6 +199,7 @@ dlc_ftbv_handle(pid_t vnr, unsigned long ret_ip)
 				vnr, dlc_vendor_syms.init_pid_ns);
 			rcu_read_unlock();
 			if (task) {
+				atomic64_inc(&dlc_ghost_recovered);
 				return task;
 			}
 		}
@@ -197,8 +210,7 @@ dlc_ftbv_handle(pid_t vnr, unsigned long ret_ip)
 	 * Task is dead or in !orig microsecond race window; hand out
 	 * sentinel to avert vendor driver null dereference panic.
 	 */
-	if (atomic_read(&dlc_ghost_hits) < DLC_GHOST_LOG_MAX &&
-	    atomic_inc_return(&dlc_ghost_hits) <= DLC_GHOST_LOG_MAX) {
+	if (atomic64_inc_return(&dlc_ghost_sentinel) <= DLC_GHOST_LOG_MAX) {
 		pr_info("[I] [droid_lkm_vendor] ghost: pid=%d caller=%pS -> %s (orig=%s)\n",
 			(int)vnr, (void *)ret_ip, DLC_GHOST_TASK_COMM,
 			orig ? "miss" : "race-guard");
