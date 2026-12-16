@@ -42,6 +42,9 @@ their configuration. Refresh never seeds or overwrites the configuration.
   readiness. In `resources`, `proc_pin` and `keepalive` are separate references.
   `unshare_inflight` covers only counted unshare slot paths; `task_ipc_pending`
   includes task IPC cleanup in progress.
+- `user_ns` in `features` reports **native** support only. `absent` can coexist
+  with `userns ready` in misc. If native support is detected, misc leaves it
+  to the kernel. Older modules without this row provide no detection result.
 - `/proc/droid_lkm_misc/status` reports live user namespaces, pending cleanup
   (RCU through work completion), residency and self-test skips separately.
   The devtmpfs row distinguishes current nodes from the initial count.

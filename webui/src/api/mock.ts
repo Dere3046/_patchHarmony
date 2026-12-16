@@ -51,7 +51,8 @@ function makeFullFeatures(backends: PidBackendMask = 'main', impl: 'main' | 'nat
       ipc_ns: { owner: 'module', reason: '' },
       posix_mqueue: { owner: 'module', reason: '' },
       sysvipc: { owner: 'module', reason: '' },
-      compat32: { owner: 'kernel', reason: '' }
+      compat32: { owner: 'kernel', reason: '' },
+      user_ns: { owner: 'absent', reason: 'no native user namespace core detected' }
     },
     layoutTrusted: true,
     layout: [

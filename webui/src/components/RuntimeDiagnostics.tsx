@@ -8,6 +8,7 @@ export function RuntimeDiagnostics({ lang, snapshot }: { lang: Lang; snapshot: S
   const pid = rt?.pidObjects;
   const ipc = rt?.ipcObjects;
   const refs = rt?.resources;
+  const nativeUserns = snapshot.features?.capabilities.user_ns;
   const user = misc.userObjects;
   const proc = Object.entries(meta.procEntries ?? {});
   const counts = Object.entries(snapshot.refs ?? {});
@@ -45,6 +46,9 @@ export function RuntimeDiagnostics({ lang, snapshot }: { lang: Lang; snapshot: S
       {refs && row(zh ? '主模块引用与回收' : 'Main module references', zh
         ? `proc 固定引用 ${refs.proc_pin} · 保活 ${refs.keepalive} · unshare 槽在途 ${refs.unshare_inflight} · 任务 IPC 待清理 ${refs.task_ipc_pending}`
         : `proc pin ${refs.proc_pin} · Keepalive ${refs.keepalive} · In-flight unshare slots ${refs.unshare_inflight} · Task IPC pending ${refs.task_ipc_pending}`)}
+      {nativeUserns && row(zh ? '内核原生 userns' : 'Native kernel userns',
+        nativeUserns.owner === 'kernel' ? (zh ? '已检测到' : 'Detected')
+          : nativeUserns.owner === 'absent' ? (zh ? '未检测到' : 'Not detected') : nativeUserns.owner)}
       {snapshot.miscLoaded && row('droid_lkm_misc',
         `module: ${misc.module?.state ?? unknown} · xt: ${misc.xt?.state ?? unknown} · devtmpfs: ${misc.devtmpfs?.state ?? unknown} · userns: ${misc.userns?.state ?? unknown}`)}
       {user && row('userns', zh

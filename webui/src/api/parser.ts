@@ -138,7 +138,7 @@ export function parseFeaturesText(text: string): FeaturesData | null {
       const m = trimmed.match(/^(\S+)\s+(\S+)(?:\s+(.*))?$/);
       if (m) {
         const key = m[1] as keyof FeaturesData['capabilities'];
-        if (key in capabilities) {
+        if (key === 'user_ns' || Object.prototype.hasOwnProperty.call(capabilities, key)) {
           capabilities[key] = { owner: m[2], reason: (m[3] || '').trim() };
         }
       }

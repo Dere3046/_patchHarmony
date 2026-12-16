@@ -35,6 +35,8 @@ WebUI 按所选 KMI 展示可用模块。开关控制下次加载，已加载标
 - `/proc/droid_lkm/features`：PID 保留量、IPC 跟踪量和待回收量与就绪状态分开显示。
   `resources` 中的 `proc_pin` 和 `keepalive` 是两种不同的引用；`unshare_inflight`
   只覆盖受计数的 unshare 槽路径，`task_ipc_pending` 包括正在清理的任务 IPC。
+- `features` 的 `user_ns` 只报告**内核原生支持**。`absent` 与 misc 的 `userns ready`
+  可以同时出现；检测到原生支持时，misc 不接管。旧模块没有这一行时，探测结果未知。
 - `/proc/droid_lkm_misc/status`：`userns objects`、`userns cleanup`（RCU 和后续工作）
   和常驻原因分别报告。自检出现 `skipped` 表示未完整验证。devtmpfs 节点数区分当前值和初始值。
 - `/sys/module/droid_lkm_vendor/parameters/{ghost_stats,ddl_stats}`：只读状态、实际路由

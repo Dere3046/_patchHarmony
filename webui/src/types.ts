@@ -108,6 +108,7 @@ export interface FeaturesData {
     posix_mqueue: FeatureCapability;
     sysvipc: FeatureCapability;
     compat32: FeatureCapability;
+    user_ns?: FeatureCapability;
   };
   layoutTrusted: boolean;
   layout: LayoutEntry[];

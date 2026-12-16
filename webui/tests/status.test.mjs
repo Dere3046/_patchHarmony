@@ -38,6 +38,27 @@ test('native and off do not fabricate counters; resource rows are independent', 
   assert.equal(parseFeaturesText([header, 'pidns off', pid].join('\n')).runtime.pidns, 'off');
 });
 
+for (const [owner, state] of [['absent', 'ready'], ['kernel', 'unsupported']]) {
+  test(`native user_ns=${owner} and misc userns=${state} are separate facts`, () => {
+    const s = parseStatusOutput([
+      '###PHDROID:features###', 'feature              owner   reason',
+      'ipc_ns               module  local IPC', `user_ns              ${owner}  probe result`,
+      'future_feature       kernel', header, 'ipcns ready',
+      '###PHDROID:misc###', `userns ${state}`
+    ].join('\r\n'));
+    assert.deepEqual(s.features.capabilities.user_ns, { owner, reason: 'probe result' });
+    assert.equal(s.features.capabilities.future_feature, undefined);
+    assert.equal(s.features.capabilities.ipc_ns.owner, 'module');
+    assert.equal(s.features.runtime.ipcns, 'ready');
+    assert.equal(s.misc.userns.state, state);
+  });
+}
+
+test('older features without user_ns do not imply native userns is absent', () => {
+  const legacy = parseFeaturesText('feature owner reason\nipc_ns kernel\ncompat32 absent');
+  assert.equal(legacy.capabilities.user_ns, undefined);
+});
+
 test('loaded, registered, mounted, skipped and resident are separate facts', () => {
   const s = parseStatusOutput([
     '###PHDROID:meta###', 'mqueue_fs=1', 'mqueue_mounted=0', 'devtmpfs_mounted=1',
