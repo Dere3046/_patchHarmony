@@ -165,7 +165,7 @@ endif
 # ccflags-y += -DHK_NO_PA
 ccflags-y += -DCONFIG_KERNSC_PATCH -DCONFIG_KERNSC_DISCOVER
 
-.PHONY: all clean module
+.PHONY: all clean module audit-ko
 all:
 	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y) $(droid_lkm_misc-y))))
 	# 6.18 kbuild derives src from srcroot, older kernels ignore it
@@ -175,6 +175,10 @@ clean:
 
 module:
 	gradle -q packageModule
+
+# Audit exactly what this Kbuild selected, including any missing output.
+audit-ko:
+	$(MDIR)/scripts/audit-ko-relocs.sh $(addprefix $(ODIR)/,$(obj-m:.o=.ko))
 
 $(obj)/%.o: $(src)/%.c $(recordmcount_source) FORCE
 	$(call if_changed_rule,cc_o_c)

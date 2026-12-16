@@ -10,6 +10,7 @@ on:
       - '.sdk-version'
       - 'scripts/fetch-deps.sh'
       - 'scripts/audit-ko-relocs.sh'
+      - 'scripts/test-audit-ko-relocs.sh'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -49,8 +50,12 @@ jobs:
             exit 1
           fi
 
+      - name: Test relocation parser
+        if: matrix.target.kmi == 'android15-6.6'
+        run: scripts/test-audit-ko-relocs.sh
+
       - name: Relocation audit
-        run: scripts/audit-ko-relocs.sh out/${{ matrix.target.kmi }}/droid_lkm*.ko
+        run: make VER=${{ matrix.target.kmi }} audit-ko
 
       - uses: actions/upload-artifact@v4
         with:
@@ -59,4 +64,4 @@ jobs:
             out/${{ matrix.target.kmi }}/droid_lkm.ko
             out/${{ matrix.target.kmi }}/droid_lkm_vendor.ko
             out/${{ matrix.target.kmi }}/droid_lkm_misc.ko
-          if-no-files-found: warn
+          if-no-files-found: error

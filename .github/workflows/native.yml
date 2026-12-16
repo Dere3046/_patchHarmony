@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'src/native/**'
-      - 'src/main/pidns/**'
+      - 'src/**'
       - 'Makefile'
+      - 'mk/**'
       - 'deps.lst'
       - '.sdk-version'
       - 'scripts/fetch-deps.sh'
@@ -60,7 +60,7 @@ jobs:
           fi
 
       - name: Relocation audit
-        run: scripts/audit-ko-relocs.sh out/${{ matrix.kmi }}/droid_lkm*.ko
+        run: make VER=${{ matrix.kmi }} audit-ko
 
       - uses: actions/upload-artifact@v4
         with:

@@ -50,7 +50,7 @@ jobs:
           fi
 
       - name: Relocation audit
-        run: scripts/audit-ko-relocs.sh out/${{ matrix.target.kmi }}/droid_lkm*.ko
+        run: make VER=${{ matrix.target.kmi }} audit-ko
 
       - uses: actions/upload-artifact@v4
         with:
@@ -59,11 +59,10 @@ jobs:
             out/${{ matrix.target.kmi }}/droid_lkm.ko
             out/${{ matrix.target.kmi }}/droid_lkm_vendor.ko
             out/${{ matrix.target.kmi }}/droid_lkm_misc.ko
-          if-no-files-found: warn
+          if-no-files-found: error
 
   package:
     needs: build
-    if: always() && needs.build.result != 'cancelled'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -105,9 +104,9 @@ jobs:
             local d k
             mkdir -p "$dst"
             for d in art/droid_lkm-"$var"-*/; do
-              [ -d "$d" ] || continue
+              [ -d "$d" ] || { echo "missing artifacts for $var"; return 1; }
               k=${d%/}; k=${k##*/droid_lkm-"$var"-}
-              [ -f "$d/droid_lkm.ko" ] || { echo "skip $var/$k: no droid_lkm.ko"; continue; }
+              [ -f "$d/droid_lkm.ko" ] || { echo "missing $var/$k/droid_lkm.ko"; return 1; }
               mkdir -p "$dst/$k"
               cp "$d"/*.ko "$dst/$k/"
               echo "$var/$k: $(ls "$dst/$k" | tr '\n' ' ')"
@@ -116,10 +115,6 @@ jobs:
           collect_variant standard out
           collect_variant native out-native
           collect_variant both out-both
-          if [ -z "$(ls -A out)" ] && [ -z "$(ls -A out-native)" ] && [ -z "$(ls -A out-both)" ]; then
-            echo "no ko collected, nothing to package"
-            exit 1
-          fi
 
       - name: Package all flavors
         id: pkg
