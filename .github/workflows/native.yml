@@ -10,6 +10,7 @@ on:
       - 'deps.lst'
       - '.sdk-version'
       - 'scripts/fetch-deps.sh'
+      - 'scripts/audit-ko-relocs.sh'
       - '.github/workflows/native.yml'
 
 jobs:
@@ -57,6 +58,9 @@ jobs:
             echo "build log is not clean"
             exit 1
           fi
+
+      - name: Relocation audit
+        run: scripts/audit-ko-relocs.sh out/${{ matrix.kmi }}/droid_lkm*.ko
 
       - uses: actions/upload-artifact@v4
         with:
