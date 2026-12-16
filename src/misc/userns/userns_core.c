@@ -329,12 +329,37 @@ bool droid_lkm_userns_is_resident(void)
 	return droid_lkm_userns_resident;
 }
 
+static const char *droid_lkm_userns_native_sym(void)
+{
+	/* All three live in kernel/user_namespace.c, compiled iff CONFIG_USER_NS=y. */
+	static const char *const syms[] = {
+		"create_user_ns", "__put_user_ns", "userns_operations",
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(syms); i++) {
+		if (droid_lkm_misc_sym(syms[i]))
+			return syms[i];
+	}
+	return NULL;
+}
+
 int droid_lkm_userns_init(void)
 {
+	const char *native_sym;
 	int ret;
 
 	if (IS_ENABLED(CONFIG_USER_NS)) {
 		droid_lkm_misc_report("userns", "unsupported", "kernel has CONFIG_USER_NS");
+		return -EOPNOTSUPP;
+	}
+
+	native_sym = droid_lkm_userns_native_sym();
+	if (native_sym) {
+		droid_lkm_misc_info("userns: native CONFIG_USER_NS detected (%s), skipping fake userns\n",
+				    native_sym);
+		droid_lkm_misc_report("userns", "unsupported",
+				      "running kernel has CONFIG_USER_NS");
 		return -EOPNOTSUPP;
 	}
 

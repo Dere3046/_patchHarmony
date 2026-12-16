@@ -111,6 +111,10 @@ static void droid_lkm_caps_classify(void)
 	static const char *const sysvipc_syms[] = {
 		"ksys_msgget", "ipc_addid", "ipc_obtain_object_check",
 	};
+	/* all three live in kernel/user_namespace.c, built by CONFIG_USER_NS */
+	static const char *const userns_syms[] = {
+		"create_user_ns", "__put_user_ns", "userns_operations",
+	};
 	struct droid_lkm_caps *caps = &droid_lkm_caps;
 	unsigned long *tab = (unsigned long *)droid_lkm_sym("sys_call_table");
 
@@ -157,6 +161,15 @@ static void droid_lkm_caps_classify(void)
 	} else {
 		caps->compat32.owner = DROID_LKM_ABSENT;
 		caps->compat32.reason = "no compat_sys_call_table, 32 bit slots stay as they are";
+	}
+
+	if (IS_ENABLED(CONFIG_USER_NS) ||
+	    droid_lkm_caps_sym_any(userns_syms, ARRAY_SIZE(userns_syms))) {
+		caps->user_ns.owner = DROID_LKM_KERNEL;
+		caps->user_ns.reason = "the kernel's user namespace core is in the image";
+	} else {
+		caps->user_ns.owner = DROID_LKM_ABSENT;
+		caps->user_ns.reason = "no user_namespace core in the image";
 	}
 }
 
@@ -240,15 +253,17 @@ void droid_lkm_caps_report_features(void)
 {
 	const struct droid_lkm_caps *caps = &droid_lkm_caps;
 
-	droid_lkm_info("features: ipcns=%s mqueue=%s sysvipc=%s compat32=%s\n",
+	droid_lkm_info("features: ipcns=%s mqueue=%s sysvipc=%s compat32=%s userns=%s\n",
 		       droid_lkm_owner_name(caps->ipc_ns.owner),
 		       droid_lkm_owner_name(caps->posix_mqueue.owner),
 		       droid_lkm_owner_name(caps->sysvipc.owner),
-		       droid_lkm_owner_name(caps->compat32.owner));
+		       droid_lkm_owner_name(caps->compat32.owner),
+		       droid_lkm_owner_name(caps->user_ns.owner));
 	/* the reason matters while the owner is still a surprise in a log */
-	droid_lkm_dbg("feature reasons: ipcns=%s | mqueue=%s | sysvipc=%s | compat32=%s\n",
+	droid_lkm_dbg("feature reasons: ipcns=%s | mqueue=%s | sysvipc=%s | compat32=%s | userns=%s\n",
 		      caps->ipc_ns.reason, caps->posix_mqueue.reason,
-		      caps->sysvipc.reason, caps->compat32.reason);
+		      caps->sysvipc.reason, caps->compat32.reason,
+		      caps->user_ns.reason);
 }
 
 void droid_lkm_caps_report(void)

@@ -45,9 +45,16 @@ struct droid_lkm_caps {
 	struct droid_lkm_feature posix_mqueue;
 	struct droid_lkm_feature sysvipc;
 	struct droid_lkm_feature compat32;
+	struct droid_lkm_feature user_ns;
 };
 
 extern struct droid_lkm_caps droid_lkm_caps;
+
+static inline bool droid_lkm_kernel_user_ns(void)
+{
+	return IS_ENABLED(CONFIG_USER_NS) ||
+	       droid_lkm_caps.user_ns.owner == DROID_LKM_KERNEL;
+}
 
 const char *droid_lkm_owner_name(enum droid_lkm_owner owner);
 

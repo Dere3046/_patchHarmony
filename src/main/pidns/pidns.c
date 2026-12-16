@@ -32,6 +32,7 @@
 #include <linux/path.h>
 
 #include "ds.h"
+#include "ds_caps.h"
 #ifdef DROID_LKM_NATIVE_PID
 #include "native_pid.h"
 #include "compat/nsproxy.h"
@@ -264,7 +265,14 @@ droid_lkm_pidns_create_for(struct pid_namespace *parent,
 	 * loaded. No reference is taken: a fake namespace never reaches the
 	 * kernel destroy path, and the userns module clears this field before it
 	 * releases a user namespace.
+	 *
+	 * On a runtime CONFIG_USER_NS=y kernel where this module was built with
+	 * CONFIG_USER_NS=n, the fake userns module backs off and native
+	 * free_user_ns() never calls droid_lkm_pidns_detach_user_ns(), so avoid
+	 * borrowing an unmanaged native user_namespace pointer.
 	 */
+	if (droid_lkm_kernel_user_ns() && !IS_ENABLED(CONFIG_USER_NS))
+		user_ns = droid_lkm_ks.init_user_ns;
 	droid_lkm_pidns_set_user_ns(ns, user_ns);
 	droid_lkm_pidns_set_ucounts(ns, NULL);
 	droid_lkm_pidns_set_pid_allocated(ns, PIDNS_ADDING);

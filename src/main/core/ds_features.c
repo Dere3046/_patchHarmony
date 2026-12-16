@@ -50,6 +50,7 @@ static int droid_lkm_features_show(struct seq_file *m, void *v)
 	droid_lkm_feature_line(m, "posix_mqueue", &caps->posix_mqueue);
 	droid_lkm_feature_line(m, "sysvipc", &caps->sysvipc);
 	droid_lkm_feature_line(m, "compat32", &caps->compat32);
+	droid_lkm_feature_line(m, "user_ns", &caps->user_ns);
 	seq_printf(m, "\nlayout trusted: %s\n",
 		   droid_lkm_layout_trusted() ? "yes" : "no");
 	droid_lkm_layout_show(m);
