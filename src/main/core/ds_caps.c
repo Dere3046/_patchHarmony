@@ -16,6 +16,7 @@ module_param_named(force_ipc_owner, droid_lkm_force_ipc_owner, bool, 0444);
 #include "ds_caps.h"
 #include "ds_ksym.h"
 #include "ds_ti.h"
+#include "ds_userns.h"
 
 struct droid_lkm_caps droid_lkm_caps;
 
@@ -111,15 +112,6 @@ static void droid_lkm_caps_classify(void)
 	static const char *const sysvipc_syms[] = {
 		"ksys_msgget", "ipc_addid", "ipc_obtain_object_check",
 	};
-	/*
-	 * All live in kernel/user_namespace.c (built iff CONFIG_USER_NS=y).
-	 * Include address-taken text callbacks (fops/work) so Full LTO +
-	 * CONFIG_KALLSYMS_ALL=n + CONFIG_TRIM_UNUSED_KSYMS=y cannot hide them.
-	 */
-	static const char *const userns_syms[] = {
-		"proc_uid_map_write", "proc_setgroups_write", "free_user_ns",
-		"create_user_ns", "__put_user_ns", "userns_operations",
-	};
 	struct droid_lkm_caps *caps = &droid_lkm_caps;
 	unsigned long *tab = (unsigned long *)droid_lkm_sym("sys_call_table");
 
@@ -168,13 +160,12 @@ static void droid_lkm_caps_classify(void)
 		caps->compat32.reason = "no compat_sys_call_table, 32 bit slots stay as they are";
 	}
 
-	if (IS_ENABLED(CONFIG_USER_NS) ||
-	    droid_lkm_caps_sym_any(userns_syms, ARRAY_SIZE(userns_syms))) {
+	if (ds_compat_userns_source()) {
 		caps->user_ns.owner = DROID_LKM_KERNEL;
 		caps->user_ns.reason = "the kernel's user namespace core is in the image";
 	} else {
 		caps->user_ns.owner = DROID_LKM_ABSENT;
-		caps->user_ns.reason = "no user_namespace core in the image";
+		caps->user_ns.reason = "no native user namespace core detected";
 	}
 }
 

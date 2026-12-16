@@ -480,6 +480,17 @@ static void mqueue_fs_context_free(struct fs_context *fc)
 	kfree(ctx);
 }
 
+static void mqueue_set_user_ns(struct fs_context *fc, struct ipc_namespace *ns)
+{
+	struct user_namespace *old = fc->user_ns;
+
+	/* A stub put_user_ns() cannot release the VFS-owned reference. */
+	if (droid_lkm_userns_runtime_only())
+		return;
+	fc->user_ns = droid_lkm_get_user_ns(droid_lkm_ipcns_user_ns(ns));
+	put_user_ns(old);
+}
+
 static int mqueue_init_fs_context(struct fs_context *fc)
 {
 	struct mqueue_fs_context *ctx;
@@ -489,10 +500,7 @@ static int mqueue_init_fs_context(struct fs_context *fc)
 		return -ENOMEM;
 
 	ctx->ipc_ns = droid_lkm_ipcns_get(droid_lkm_ipcns_current());
-	if (IS_ENABLED(CONFIG_USER_NS) || !droid_lkm_kernel_user_ns()) {
-		put_user_ns(fc->user_ns);
-		fc->user_ns = droid_lkm_get_user_ns(droid_lkm_ipcns_user_ns(ctx->ipc_ns));
-	}
+	mqueue_set_user_ns(fc, ctx->ipc_ns);
 	fc->fs_private = ctx;
 	fc->ops = &mqueue_fs_context_ops;
 	return 0;
@@ -515,10 +523,7 @@ static __nocfi noinline struct vfsmount *mq_create_mount(struct ipc_namespace *n
 	ctx->newns = true;
 	droid_lkm_ipcns_put(ctx->ipc_ns);
 	ctx->ipc_ns = droid_lkm_ipcns_get(ns);
-	if (IS_ENABLED(CONFIG_USER_NS) || !droid_lkm_kernel_user_ns()) {
-		put_user_ns(fc->user_ns);
-		fc->user_ns = droid_lkm_get_user_ns(droid_lkm_ipcns_user_ns(ctx->ipc_ns));
-	}
+	mqueue_set_user_ns(fc, ctx->ipc_ns);
 
 	mnt = fc_mount(fc);
 	put_fs_context(fc);

@@ -52,8 +52,13 @@ extern struct droid_lkm_caps droid_lkm_caps;
 
 static inline bool droid_lkm_kernel_user_ns(void)
 {
-	return IS_ENABLED(CONFIG_USER_NS) ||
-	       droid_lkm_caps.user_ns.owner == DROID_LKM_KERNEL;
+	return droid_lkm_caps.user_ns.owner == DROID_LKM_KERNEL;
+}
+
+/* The kernel takes real owner references but this build has only stubs. */
+static inline bool droid_lkm_userns_runtime_only(void)
+{
+	return !IS_ENABLED(CONFIG_USER_NS) && droid_lkm_kernel_user_ns();
 }
 
 const char *droid_lkm_owner_name(enum droid_lkm_owner owner);

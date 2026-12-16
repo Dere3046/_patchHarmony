@@ -457,7 +457,6 @@ droid_lkm_ipcns_create_for(struct user_namespace *user_ns)
 {
 	struct droid_lkm_local_ipcns *local;
 	struct ipc_namespace *ns;
-	struct user_namespace *want_uns;
 	int err;
 
 	// kernel creates via copy_ipcs hook
@@ -476,15 +475,11 @@ droid_lkm_ipcns_create_for(struct user_namespace *user_ns)
 
 	droid_lkm_ns_set_ops(&ns->ns, &droid_lkm_ipcns_ops, CLONE_NEWIPC);
 	refcount_set(droid_lkm_ipcns_refcount(ns), 1);
-	if (droid_lkm_kernel_user_ns() && !IS_ENABLED(CONFIG_USER_NS)) {
-		want_uns = droid_lkm_ks.init_user_ns;
-	} else {
-		want_uns = (user_ns && user_ns != droid_lkm_ks.init_user_ns) ?
-				   user_ns :
-				   droid_lkm_task_cred(current)->user_ns;
-	}
-	/* Hold a real ref on fake user_ns when droid_lkm_misc is active */
-	droid_lkm_ipcns_set_user_ns(ns, droid_lkm_userns_hold(want_uns));
+	if (droid_lkm_userns_runtime_only())
+		user_ns = droid_lkm_ks.init_user_ns;
+	else if (!user_ns || user_ns == droid_lkm_ks.init_user_ns)
+		user_ns = droid_lkm_task_cred(current)->user_ns;
+	droid_lkm_ipcns_set_user_ns(ns, droid_lkm_userns_hold(user_ns));
 	droid_lkm_ipcns_trace("create", ns);
 	droid_lkm_ns_ptr(ns, DROID_LKM_F_IPC_NS_UCOUNTS, struct ucounts) = NULL;
 

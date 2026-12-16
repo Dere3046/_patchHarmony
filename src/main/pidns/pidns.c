@@ -260,18 +260,12 @@ droid_lkm_pidns_create_for(struct pid_namespace *parent,
 	droid_lkm_pidns_set_level(ns, level);
 	droid_lkm_pidns_set_parent(ns, parent);
 	/*
-	 * Ownership follows the creating task's user namespace, so ns_capable()
-	 * on this namespace is correct whether or not the userns module is
-	 * loaded. No reference is taken: a fake namespace never reaches the
-	 * kernel destroy path, and the userns module clears this field before it
-	 * releases a user namespace.
-	 *
-	 * On a runtime CONFIG_USER_NS=y kernel where this module was built with
-	 * CONFIG_USER_NS=n, the fake userns module backs off and native
-	 * free_user_ns() never calls droid_lkm_pidns_detach_user_ns(), so avoid
-	 * borrowing an unmanaged native user_namespace pointer.
+	 * Published main-backend namespaces are retained until reboot. Only
+	 * misc calls droid_lkm_pidns_detach_user_ns() before freeing an owner.
+	 * Never borrow a native owner or pin it for the rest of the boot, even
+	 * when this build has real get/put helpers. Native PID has its own pair.
 	 */
-	if (droid_lkm_kernel_user_ns() && !IS_ENABLED(CONFIG_USER_NS))
+	if (droid_lkm_kernel_user_ns())
 		user_ns = droid_lkm_ks.init_user_ns;
 	droid_lkm_pidns_set_user_ns(ns, user_ns);
 	droid_lkm_pidns_set_ucounts(ns, NULL);

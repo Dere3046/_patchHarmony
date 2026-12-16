@@ -23,6 +23,7 @@
 #include "misc_proc.h"
 #include "userns.h"
 #include "ds_proc.h"
+#include "ds_userns.h"
 
 #define DROID_LKM_USERNS_MAX 1024
 
@@ -329,40 +330,14 @@ bool droid_lkm_userns_is_resident(void)
 	return droid_lkm_userns_resident;
 }
 
-static const char *droid_lkm_userns_native_sym(void)
-{
-	/*
-	 * All live in kernel/user_namespace.c (compiled iff CONFIG_USER_NS=y).
-	 * Include address-taken text callbacks (fops/work) so Full LTO +
-	 * CONFIG_KALLSYMS_ALL=n + CONFIG_TRIM_UNUSED_KSYMS=y cannot hide them.
-	 */
-	static const char *const syms[] = {
-		"proc_uid_map_write", "proc_setgroups_write", "free_user_ns",
-		"create_user_ns", "__put_user_ns", "userns_operations",
-	};
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(syms); i++) {
-		if (droid_lkm_misc_sym(syms[i]))
-			return syms[i];
-	}
-	return NULL;
-}
-
 int droid_lkm_userns_init(void)
 {
-	const char *native_sym;
+	const char *source = ds_compat_userns_source();
 	int ret;
 
-	if (IS_ENABLED(CONFIG_USER_NS)) {
-		droid_lkm_misc_report("userns", "unsupported", "kernel has CONFIG_USER_NS");
-		return -EOPNOTSUPP;
-	}
-
-	native_sym = droid_lkm_userns_native_sym();
-	if (native_sym) {
+	if (source) {
 		droid_lkm_misc_info("userns: native CONFIG_USER_NS detected (%s), skipping fake userns\n",
-				    native_sym);
+				    source);
 		droid_lkm_misc_report("userns", "unsupported",
 				      "running kernel has CONFIG_USER_NS");
 		return -EOPNOTSUPP;
