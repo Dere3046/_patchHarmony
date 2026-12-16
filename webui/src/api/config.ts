@@ -47,6 +47,17 @@ const specs: Record<ModuleName, ParamSpec[]> = {
   droid_lkm_misc: PARAMS_SCHEMA.misc
 };
 
+function paramTokens(mod: ModuleName, text: string) {
+  return text.split(/\s+/).filter(Boolean).map((raw) => {
+    const eq = raw.indexOf('=');
+    const key = eq < 0 ? raw : raw.slice(0, eq);
+    const spec = specs[mod].find((s) => s.key === key);
+    // The kernel treats bare bool parameters as true. Other bare flags stay opaque.
+    const val = eq >= 0 ? raw.slice(eq + 1) : spec?.type === 'bool' ? '1' : undefined;
+    return { raw, key, spec, val };
+  });
+}
+
 function formValue(spec: ParamSpec, value: string) {
   if (spec.type === 'bool') {
     if (/^(y|true|on)$/i.test(value)) return '1';
@@ -73,12 +84,8 @@ export function readForm(snap: StatusSnapshot, backends: PidBackendMask): Config
   const values = defaultValues(backends);
   const extras: ExtraParam[] = [];
   for (const mod of MODULES) {
-    for (const token of saved[mod].split(/\s+/)) {
-      const eq = token.indexOf('=');
-      if (eq <= 0) continue;
-      const key = token.slice(0, eq);
-      const val = token.slice(eq + 1);
-      const spec = specs[mod].find((s) => s.key === key);
+    for (const { key, val, spec } of paramTokens(mod, saved[mod])) {
+      if (!key || val === undefined) continue;
       if (spec) values[mod][key] = formValue(spec, val);
       else extras.push({ id: extras.length + 1, mod, key, val });
     }
@@ -144,14 +151,11 @@ export function serializeForm(snap: StatusSnapshot, form: ConfigForm, backends: 
   // defaults, bare flags, future keys and even whole third-party modules.
   for (const mod of MODULES) {
     const values = form.values[mod];
+    const tokens = paramTokens(mod, saved[mod]);
     const changed = new Set(Object.keys(values).filter((k) => values[k] !== base.values[mod][k]));
     if (form.cleared?.includes(mod)) {
-      for (const token of saved[mod].split(/\s+/)) {
-        const eq = token.indexOf('=');
-        if (eq <= 0) continue;
-        const key = token.slice(0, eq);
-        const spec = specs[mod].find((s) => s.key === key);
-        if (spec && formValue(spec, token.slice(eq + 1)) !== values[key]) changed.add(key);
+      for (const { key, val, spec } of tokens) {
+        if (spec && val !== undefined && formValue(spec, val) !== values[key]) changed.add(key);
       }
     }
     const extras = form.extras.filter((p) => p.mod === mod && p.key.trim());
@@ -164,14 +168,12 @@ export function serializeForm(snap: StatusSnapshot, form: ConfigForm, backends: 
       if (values[key] !== '' && values[key] !== defs[mod][key]) args.push(`${key}=${values[key]}`);
     };
     const seen = new Set<string>();
-    for (const token of saved[mod].split(/\s+/).filter(Boolean)) {
-      const eq = token.indexOf('=');
-      const key = token.slice(0, eq);
-      if (eq > 0 && changed.has(key)) {
+    for (const { raw, key, spec, val } of tokens) {
+      if (spec && changed.has(key)) {
         if (!seen.has(key)) appendValue(key);
         seen.add(key);
-      } else if (eq <= 0 || !extrasChanged || specs[mod].some((s) => s.key === key)) {
-        args.push(token);
+      } else if (!extrasChanged || spec || !key || val === undefined) {
+        args.push(raw);
       }
     }
     for (const key of changed) if (!seen.has(key)) appendValue(key);

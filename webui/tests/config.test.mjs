@@ -94,6 +94,18 @@ test('dormant options survive a switch to a KMI without misc, including a reset 
   assert.equal(serializeForm(s, resetForm(s, form, 'native'), 'native'), input.replace(kmi, old));
 });
 
+test('bare kernel booleans mean true; edit or reset only the recognized option', () => {
+  const input = `kmi=${kmi}\nmodules=droid_lkm droid_lkm_vendor droid_lkm_misc\ndroid_lkm=verbose=0 opaque verbose`;
+  const s = snapshot(input);
+  const form = readForm(s, 'main');
+  assert.equal(form.values.droid_lkm.verbose, '1');
+  assert.equal(serializeForm(s, form, 'main'), input);
+  const cleared = input.replace('verbose=0 opaque verbose', 'opaque');
+  assert.equal(serializeForm(s, resetForm(s, form, 'main'), 'main'), cleared);
+  form.values.droid_lkm.verbose = '0';
+  assert.equal(serializeForm(s, form, 'main'), cleared);
+});
+
 test('editing extras preserves other modules and bare flags', () => {
   const input = `kmi=${kmi}\nmodules=droid_lkm addon\ndroid_lkm=verbose=0 flag old=1 x=\naddon=custom=1`;
   const s = snapshot(input);
