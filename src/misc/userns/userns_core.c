@@ -331,8 +331,13 @@ bool droid_lkm_userns_is_resident(void)
 
 static const char *droid_lkm_userns_native_sym(void)
 {
-	/* All three live in kernel/user_namespace.c, compiled iff CONFIG_USER_NS=y. */
+	/*
+	 * All live in kernel/user_namespace.c (compiled iff CONFIG_USER_NS=y).
+	 * Include address-taken text callbacks (fops/work) so Full LTO +
+	 * CONFIG_KALLSYMS_ALL=n + CONFIG_TRIM_UNUSED_KSYMS=y cannot hide them.
+	 */
 	static const char *const syms[] = {
+		"proc_uid_map_write", "proc_setgroups_write", "free_user_ns",
 		"create_user_ns", "__put_user_ns", "userns_operations",
 	};
 	unsigned int i;

@@ -111,8 +111,13 @@ static void droid_lkm_caps_classify(void)
 	static const char *const sysvipc_syms[] = {
 		"ksys_msgget", "ipc_addid", "ipc_obtain_object_check",
 	};
-	/* all three live in kernel/user_namespace.c, built by CONFIG_USER_NS */
+	/*
+	 * All live in kernel/user_namespace.c (built iff CONFIG_USER_NS=y).
+	 * Include address-taken text callbacks (fops/work) so Full LTO +
+	 * CONFIG_KALLSYMS_ALL=n + CONFIG_TRIM_UNUSED_KSYMS=y cannot hide them.
+	 */
 	static const char *const userns_syms[] = {
+		"proc_uid_map_write", "proc_setgroups_write", "free_user_ns",
 		"create_user_ns", "__put_user_ns", "userns_operations",
 	};
 	struct droid_lkm_caps *caps = &droid_lkm_caps;

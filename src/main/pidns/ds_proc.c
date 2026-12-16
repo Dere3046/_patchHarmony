@@ -24,6 +24,7 @@
 #include "hk_patch.h"
 #include "ds_hook.h"
 #include "ds.h"
+#include "ds_caps.h"
 #include "ds_ksym.h"
 
 DROID_LKM_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
@@ -170,6 +171,8 @@ DROID_LKM_ENTRY int droid_lkm_ns_kind_register(const struct droid_lkm_ns_kind_re
 
 	if (!kind || !kind->name || !kind->ops_for)
 		return -EINVAL;
+	if (droid_lkm_kernel_user_ns() && !strcmp(kind->name, "user"))
+		return -EOPNOTSUPP;
 
 	mutex_lock(&droid_lkm_ns_kinds_lock);
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
