@@ -26,6 +26,8 @@ static unsigned long __nocfi droid_lkm_misc_hk_resolve(const char *name)
 
 
 static const struct hk_env droid_lkm_misc_hk_env = {
+	.size = sizeof(droid_lkm_misc_hk_env),
+	.flags = HK_ENV_F_LM_DIRECT,
 	.resolve = droid_lkm_misc_hk_resolve,
 	.write = hk_write_kernel,
 };

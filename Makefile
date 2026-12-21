@@ -123,7 +123,6 @@ endif
 # CALLER_GUARD relies on wrapper calls returning inside THIS_MODULE.
 ccflags-y += -fno-optimize-sibling-calls
 ccflags-y += -Wno-declaration-after-statement
-# dead static hk_build_jump in HooKern
 ccflags-y += -Wno-unused-function
 ccflags-y += -Wno-strict-prototypes
 ccflags-y += -I$(src)/src -I$(src)/src/compat/vendor
