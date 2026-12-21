@@ -1173,9 +1173,30 @@ int droid_lkm_userns_hooks_init(void)
 	}
 
 	/*
-	 * Step 2 (F3): Credential accounting BEFORE any producer hook is
-	 * installed. Prefer native BTF-verified LSM security_hook_heads;
-	 * fall back to ds_hook when LSM splice is unavailable (e.g. 6.12+).
+	 * Step 2: Install producer hooks (copy_creds, ksys_unshare) while
+	 * droid_lkm_userns_ready == false (pure pass-through) BEFORE splicing
+	 * irreversible LSM hooks, so a failure here cleanly unwinds everything.
+	 */
+	ret = droid_lkm_userns_hook_install(
+		&droid_lkm_userns_creds_hook, "copy_creds",
+		"droid_lkm_userns_creds_wrap",
+		(void **)&droid_lkm_userns_creds_orig, DLM_HOOK_GUARD_CALLER);
+	if (ret)
+		goto out_chown;
+
+	/* ksys_unshare is invoked by userns_selftest.c inside THIS_MODULE -> GUARD_TASK */
+	ret = droid_lkm_userns_hook_install(
+		&droid_lkm_userns_unshare_hook, "ksys_unshare",
+		"droid_lkm_userns_unshare_wrap",
+		(void **)&droid_lkm_userns_unshare_orig, DLM_HOOK_GUARD_TASK);
+	if (ret)
+		goto out_creds;
+
+	/*
+	 * Step 3 (F3): Credential accounting LAST (before droid_lkm_userns_ready
+	 * flips true). Prefer native BTF-verified LSM security_hook_heads; fall
+	 * back to hook-based cred accounting when LSM splice is unavailable.
+	 * Once LSM splice succeeds no later step can fail.
 	 */
 	if (droid_lkm_userns_lsm_init()) {
 		putcred_sym = droid_lkm_misc_sym("security_cred_free") ?
@@ -1188,7 +1209,7 @@ int droid_lkm_userns_hooks_init(void)
 			(void **)&droid_lkm_userns_putcred_orig,
 			DLM_HOOK_GUARD_CALLER);
 		if (ret)
-			goto out_chown;
+			goto out_unshare;
 
 		/*
 		 * prepare_creds is also called from userns_cred.c inside this
@@ -1215,38 +1236,20 @@ int droid_lkm_userns_hooks_init(void)
 				      "ds_hook cred accounting");
 	}
 
-	/* Step 3 (F3): Producer hooks LAST, gated by droid_lkm_userns_ready */
-	ret = droid_lkm_userns_hook_install(
-		&droid_lkm_userns_creds_hook, "copy_creds",
-		"droid_lkm_userns_creds_wrap",
-		(void **)&droid_lkm_userns_creds_orig, DLM_HOOK_GUARD_CALLER);
-	if (ret)
-		goto out_acct;
-
-	/* ksys_unshare is invoked by userns_selftest.c inside THIS_MODULE -> GUARD_TASK */
-	ret = droid_lkm_userns_hook_install(
-		&droid_lkm_userns_unshare_hook, "ksys_unshare",
-		"droid_lkm_userns_unshare_wrap",
-		(void **)&droid_lkm_userns_unshare_orig, DLM_HOOK_GUARD_TASK);
-	if (ret)
-		goto out_creds;
-
 	smp_wmb();
 	smp_store_release(&droid_lkm_userns_ready, true);
 	droid_lkm_misc_info("userns hooks installed\n");
 	return 0;
 
-out_creds:
-	droid_lkm_userns_unhook(&droid_lkm_userns_creds_hook,
-				(void **)&droid_lkm_userns_creds_orig);
-out_acct:
-	droid_lkm_userns_unhook(&droid_lkm_userns_transfer_hook,
-				(void **)&droid_lkm_userns_transfer_orig);
-	droid_lkm_userns_unhook(&droid_lkm_userns_prepcred_hook,
-				(void **)&droid_lkm_userns_prepcred_orig);
 out_putcred:
 	droid_lkm_userns_unhook(&droid_lkm_userns_putcred_hook,
 				(void **)&droid_lkm_userns_putcred_orig);
+out_unshare:
+	droid_lkm_userns_unhook(&droid_lkm_userns_unshare_hook,
+				(void **)&droid_lkm_userns_unshare_orig);
+out_creds:
+	droid_lkm_userns_unhook(&droid_lkm_userns_creds_hook,
+				(void **)&droid_lkm_userns_creds_orig);
 out_chown:
 	droid_lkm_userns_unhook(&droid_lkm_userns_chroot_hook,
 				(void **)&droid_lkm_userns_chroot_orig);

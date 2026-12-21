@@ -6,8 +6,8 @@
  * modules (droid_lkm_xt, droid_lkm_devtmpfs, droid_lkm_userns).
  *
  * Links ONLY KallRecon (no HooKern, Type_info, KernCall, or ds_compat.o):
- * resolves droid_lkm_misc_api_acquire() at init and indirectly dispatches
- * all khook/ti/rodata/report operations through the returned service table.
+ * pins droid_lkm_misc.ko inside rcu_read_lock(), acquires the service table,
+ * and indirectly dispatches all khook/ti/rodata/report operations through it.
  */
 
 #include <linux/err.h>
@@ -16,6 +16,7 @@
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/printk.h>
+#include <linux/rcupdate.h>
 
 #include "core.h"
 #include "hint.h"
@@ -34,20 +35,28 @@ MODULE_PARM_DESC(verbose, "log symbol probes and every registered item");
 
 static const struct droid_lkm_misc_api *dlm_api;
 
+typedef struct module *(*dlm_api_pin_fn)(void);
 typedef const struct droid_lkm_misc_api *(*dlm_api_acquire_fn)(
 	u32 api_ver, struct module *owner, u32 feat_mask);
 
-static __nocfi noinline unsigned long dlm_client_lookup_api(void)
+static __nocfi noinline unsigned long dlm_client_lookup_sym(const char *qual,
+							    const char *plain)
 {
 	unsigned long addr;
 
 	if (!kallrecon_klp)
 		return 0;
 
-	addr = kallrecon_klp("droid_lkm_misc:droid_lkm_misc_api_acquire");
+	addr = kallrecon_klp(qual);
 	if (!addr)
-		addr = kallrecon_klp("droid_lkm_misc_api_acquire");
+		addr = kallrecon_klp(plain);
 	return addr;
+}
+
+static __nocfi noinline struct module *
+dlm_client_call_pin(dlm_api_pin_fn fn)
+{
+	return fn();
 }
 
 static __nocfi noinline const struct droid_lkm_misc_api *
@@ -61,8 +70,17 @@ static __nocfi noinline void
 dlm_client_call_release(const struct droid_lkm_misc_api *api,
 			struct module *owner)
 {
-	if (api && api->release)
-		api->release(owner);
+	struct module *provider;
+	bool put_ref = false;
+
+	if (!api)
+		return;
+	provider = api->provider;
+	if (api->release)
+		put_ref = api->release(owner);
+	/* Drop provider ref only after api->release() has returned from its .text. */
+	if (put_ref && provider)
+		module_put(provider);
 }
 
 static __nocfi noinline bool
@@ -74,7 +92,8 @@ dlm_client_call_verbose(const struct droid_lkm_misc_api *api)
 int dlm_client_init(const char *mod_name, u32 feat_mask)
 {
 	const struct droid_lkm_misc_api *api;
-	unsigned long addr;
+	struct module *pin_mod = NULL;
+	unsigned long pin_addr, acq_addr;
 
 	if (mod_name)
 		droid_lkm_misc_log_tag = mod_name;
@@ -101,15 +120,34 @@ int dlm_client_init(const char *mod_name, u32 feat_mask)
 		return -ENODATA;
 	}
 
-	addr = dlm_client_lookup_api();
-	if (!addr) {
-		droid_lkm_misc_err("droid_lkm_misc_api_acquire not found (load droid_lkm_misc.ko first)\n");
+	/*
+	 * Resolve and pin droid_lkm_misc.ko under a single rcu_read_lock() so
+	 * free_module() cannot unmap its text between lookup and module_get.
+	 */
+	rcu_read_lock();
+	pin_addr = dlm_client_lookup_sym("droid_lkm_misc:droid_lkm_misc_api_pin",
+					 "droid_lkm_misc_api_pin");
+	acq_addr = dlm_client_lookup_sym("droid_lkm_misc:droid_lkm_misc_api_acquire",
+					 "droid_lkm_misc_api_acquire");
+	if (pin_addr && acq_addr)
+		pin_mod = dlm_client_call_pin((dlm_api_pin_fn)pin_addr);
+	rcu_read_unlock();
+
+	if (!pin_addr || !acq_addr) {
+		droid_lkm_misc_err("droid_lkm_misc service API not found (load droid_lkm_misc.ko first)\n");
 		return -ENOENT;
 	}
+	if (!pin_mod) {
+		droid_lkm_misc_err("droid_lkm_misc service API not ready or unloading\n");
+		return -EAGAIN;
+	}
 
-	api = dlm_client_call_acquire((dlm_api_acquire_fn)addr,
+	api = dlm_client_call_acquire((dlm_api_acquire_fn)acq_addr,
 				      DROID_LKM_MISC_API_VER,
 				      THIS_MODULE, feat_mask);
+	/* acquire() took its own consumer ref on success; drop bootstrap pin now. */
+	module_put(pin_mod);
+
 	if (IS_ERR_OR_NULL(api)) {
 		int err = IS_ERR(api) ? PTR_ERR(api) : -EAGAIN;
 
@@ -126,7 +164,7 @@ int dlm_client_init(const char *mod_name, u32 feat_mask)
 	if (api->magic != DROID_LKM_MISC_API_MAGIC ||
 	    api->version != DROID_LKM_MISC_API_VER ||
 	    api->size < sizeof(*api) ||
-	    !api->release || !api->sym ||
+	    !api->provider || !api->release || !api->sym ||
 	    !api->hook_install_guard || !api->hook_install_slot_guard ||
 	    !api->hook_remove || !api->hook_orig_fallback ||
 	    !api->hook_leave || !api->hook_route_name ||

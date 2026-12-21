@@ -115,22 +115,14 @@ static int __init droid_lkm_misc_init(void)
 		droid_lkm_misc_warn("control plane unavailable: %d\n", ret);
 
 #ifdef DROID_LKM_MISC_HAS_XT
-	if (droid_lkm_misc_xt_enable)
-		builtin_mask |= DLM_FEAT_XT;
+	builtin_mask |= DLM_FEAT_XT;
 #endif
 #ifdef DROID_LKM_MISC_HAS_DEVTMPFS
-	if (droid_lkm_misc_devtmpfs_enable)
-		builtin_mask |= DLM_FEAT_DEVTMPFS;
+	builtin_mask |= DLM_FEAT_DEVTMPFS;
 #endif
 #ifdef DROID_LKM_MISC_HAS_USERNS
-	if (droid_lkm_misc_userns_enable)
-		builtin_mask |= DLM_FEAT_USERNS;
+	builtin_mask |= DLM_FEAT_USERNS;
 #endif
-
-	dlm_api_init(builtin_mask);
-	if (!builtin_mask)
-		droid_lkm_misc_report("service", "ready",
-				      "khook + ti host (standalone consumers)");
 
 #ifdef DROID_LKM_MISC_HAS_XT
 	if (droid_lkm_misc_xt_enable) {
@@ -164,11 +156,20 @@ static int __init droid_lkm_misc_init(void)
 #endif
 
 	ds_hook_report();
+
+	if (!builtin_mask)
+		droid_lkm_misc_report("service", "ready",
+				      "khook + ti host (standalone consumers)");
+	/*
+	 * Publish the service API only after all fallible init steps and
+	 * ds_hook_report() have completed so no consumer can attach to a
+	 * partially initialized or failing module.
+	 */
+	dlm_api_init(builtin_mask);
 	return 0;
 
 #ifdef DROID_LKM_MISC_HAS_XT
 err_proc:
-	dlm_api_shutdown();
 	droid_lkm_misc_proc_exit();
 	if (droid_lkm_misc_hk_up) {
 		ds_hook_exit();

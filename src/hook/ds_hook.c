@@ -182,6 +182,7 @@ static int ds_hook_route_install(struct ds_hook *h, const char *sym,
 	struct hk_hook_cfg cfg = HK_HOOK_CFG_INIT;
 	unsigned long addr = hk_resolve(sym);
 	u32 hk_flags = ds_hook_to_hk_flags(flags);
+	char qwrap[MODULE_NAME_LEN + KSYM_NAME_LEN + 2];
 	int ret;
 
 	if (!addr) {
@@ -190,7 +191,21 @@ static int ds_hook_route_install(struct ds_hook *h, const char *sym,
 
 	memset(&h->hook, 0, sizeof(h->hook));
 	cfg.name = sym;
-	cfg.repl_name = wrap;
+	if (h->owner && h->owner != THIS_MODULE) {
+		unsigned long repl_addr;
+
+		if (snprintf(qwrap, sizeof(qwrap), "%s:%s", h->owner->name,
+			     wrap) >= sizeof(qwrap))
+			return -ENAMETOOLONG;
+		repl_addr = hk_resolve(qwrap);
+		if (!repl_addr)
+			repl_addr = hk_resolve(wrap);
+		if (!repl_addr || !within_module(repl_addr, h->owner))
+			return -ENODATA;
+		cfg.repl = (void *)repl_addr;
+	} else {
+		cfg.repl_name = wrap;
+	}
 	cfg.on_orig = ds_hook_on_orig;
 	cfg.orig_arg = h;
 	if (route == DS_HOOK_TEXT) {

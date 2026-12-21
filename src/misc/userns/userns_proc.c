@@ -37,6 +37,7 @@
 #include <linux/sched/task.h>
 #include <linux/cred.h>
 #include <linux/capability.h>
+#include <linux/security.h>
 #include <linux/err.h>
 #include <linux/fs.h>
 #include <linux/dcache.h>

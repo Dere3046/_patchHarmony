@@ -48,6 +48,7 @@ static DEFINE_MUTEX(dlm_hook_lock);
 static DEFINE_MUTEX(dlm_ti_lock);
 
 static LIST_HEAD(dlm_api_hooks);
+static LIST_HEAD(dlm_api_pending_hooks);
 static LIST_HEAD(dlm_api_consumers);
 
 static bool dlm_api_ready;
@@ -65,6 +66,21 @@ static void dlm_api_ensure_ti(void)
 	if (!ti_ready())
 		(void)ti_init(&res);
 	mutex_unlock(&dlm_ti_lock);
+}
+
+static void dlm_api_discard_failed_impl(struct dlm_hook_impl *impl)
+{
+	/*
+	 * If HooKern could not restore original bytes it leaves the hook in
+	 * HK_HOOK_PENDING linked on its global lists; keep impl alive until
+	 * hk_env_exit() instead of freeing memory still referenced by HooKern.
+	 */
+	if (READ_ONCE(impl->ds.hook.state) == HK_HOOK_PENDING) {
+		impl->handle = NULL;
+		list_add_tail(&impl->api_node, &dlm_api_pending_hooks);
+		return;
+	}
+	kfree(impl);
 }
 
 static DROID_LKM_ENTRY __nocfi noinline unsigned long
@@ -123,8 +139,8 @@ dlm_api_hook_install_guard(struct dlm_hook *h, struct module *owner,
 		WRITE_ONCE(h->needs_leave, false);
 		WRITE_ONCE(h->route, DLM_HOOK_NONE);
 		WRITE_ONCE(h->impl, NULL);
+		dlm_api_discard_failed_impl(impl);
 		mutex_unlock(&dlm_hook_lock);
-		kfree(impl);
 		return ret;
 	}
 
@@ -181,8 +197,8 @@ dlm_api_hook_install_slot_guard(struct dlm_hook *h, struct module *owner,
 		WRITE_ONCE(h->needs_leave, false);
 		WRITE_ONCE(h->route, DLM_HOOK_NONE);
 		WRITE_ONCE(h->impl, NULL);
+		dlm_api_discard_failed_impl(impl);
 		mutex_unlock(&dlm_hook_lock);
-		kfree(impl);
 		return ret;
 	}
 
@@ -195,6 +211,58 @@ dlm_api_hook_install_slot_guard(struct dlm_hook *h, struct module *owner,
 
 	list_add_tail(&impl->api_node, &dlm_api_hooks);
 	mutex_unlock(&dlm_hook_lock);
+	return 0;
+}
+
+/*
+ * Two-phase hook teardown (caller holds dlm_hook_lock):
+ *   1. For inline/kprobe routes, disable first so no new calls enter the
+ *      wrapper, clear h->impl/h->needs_leave, and wait an RCU grace period so
+ *      all in-flight RCU readers of h->impl finish BEFORE ds_hook_remove()
+ *      calls xa_destroy() and before kfree(impl).
+ *   2. For slot routes (no xarray), ds_hook_remove() restores the slot and
+ *      runs synchronize_rcu(); we then clear h->impl and wait an RCU grace
+ *      period before kfree(impl).
+ */
+static int dlm_api_hook_remove_locked(struct dlm_hook *h,
+				      struct dlm_hook_impl *impl)
+{
+	int ret;
+
+	if (impl->ds.route != DS_HOOK_SLOT) {
+		ret = hk_hook_disable(&impl->ds.hook);
+		if (ret)
+			return ret;
+
+		if (h) {
+			WRITE_ONCE(h->live, false);
+			WRITE_ONCE(h->needs_leave, false);
+			WRITE_ONCE(h->route, DLM_HOOK_NONE);
+			WRITE_ONCE(h->impl, NULL);
+		}
+		smp_wmb();
+		synchronize_rcu();
+
+		ret = ds_hook_remove(&impl->ds);
+		if (ret)
+			return ret;
+	} else {
+		ret = ds_hook_remove(&impl->ds);
+		if (ret)
+			return ret;
+
+		if (h) {
+			WRITE_ONCE(h->live, false);
+			WRITE_ONCE(h->needs_leave, false);
+			WRITE_ONCE(h->route, DLM_HOOK_NONE);
+			WRITE_ONCE(h->impl, NULL);
+		}
+		smp_wmb();
+		synchronize_rcu();
+	}
+
+	list_del_init(&impl->api_node);
+	impl->handle = NULL;
 	return 0;
 }
 
@@ -214,20 +282,11 @@ dlm_api_hook_remove(struct dlm_hook *h)
 		return -EINVAL;
 	}
 
-	ret = ds_hook_remove(&impl->ds);
-	if (ret) {
-		mutex_unlock(&dlm_hook_lock);
-		return ret;
-	}
-
-	WRITE_ONCE(h->live, false);
-	WRITE_ONCE(h->needs_leave, false);
-	WRITE_ONCE(h->route, DLM_HOOK_NONE);
-	WRITE_ONCE(h->impl, NULL);
-	list_del_init(&impl->api_node);
+	ret = dlm_api_hook_remove_locked(h, impl);
 	mutex_unlock(&dlm_hook_lock);
+	if (ret)
+		return ret;
 
-	synchronize_rcu();
 	kfree(impl);
 	return 0;
 }
@@ -236,13 +295,16 @@ static DROID_LKM_ENTRY __nocfi noinline unsigned long
 dlm_api_hook_orig_fallback(const struct dlm_hook *h)
 {
 	struct dlm_hook_impl *impl;
+	unsigned long orig;
 
 	if (!h)
 		return 0;
+
+	rcu_read_lock();
 	impl = READ_ONCE(h->impl);
-	if (!impl)
-		return READ_ONCE(h->orig);
-	return ds_hook_orig_fallback(&impl->ds);
+	orig = impl ? ds_hook_orig_fallback(&impl->ds) : READ_ONCE(h->orig);
+	rcu_read_unlock();
+	return orig;
 }
 
 static DROID_LKM_ENTRY __nocfi noinline void
@@ -252,9 +314,12 @@ dlm_api_hook_leave(struct dlm_hook *h)
 
 	if (!h)
 		return;
+
+	rcu_read_lock();
 	impl = READ_ONCE(h->impl);
 	if (impl)
 		ds_hook_leave(&impl->ds);
+	rcu_read_unlock();
 }
 
 static DROID_LKM_ENTRY __nocfi noinline const char *
@@ -415,36 +480,46 @@ static void dlm_api_cleanup_owner_hooks(struct module *owner)
 
 	mutex_lock(&dlm_hook_lock);
 	list_for_each_entry_safe_reverse(impl, tmp, &dlm_api_hooks, api_node) {
+		struct dlm_hook *h;
+
 		if (impl->owner != owner)
 			continue;
-		if (impl->ds.live && !ds_hook_remove(&impl->ds)) {
-			if (impl->handle) {
-				WRITE_ONCE(impl->handle->live, false);
-				WRITE_ONCE(impl->handle->needs_leave, false);
-				WRITE_ONCE(impl->handle->route, DLM_HOOK_NONE);
-				WRITE_ONCE(impl->handle->impl, NULL);
+
+		h = impl->handle;
+		impl->handle = NULL;
+
+		if (impl->ds.live && !dlm_api_hook_remove_locked(h, impl))
+			list_add_tail(&impl->api_node, &freelist);
+		else if (!impl->ds.live) {
+			if (h) {
+				WRITE_ONCE(h->live, false);
+				WRITE_ONCE(h->needs_leave, false);
+				WRITE_ONCE(h->route, DLM_HOOK_NONE);
+				WRITE_ONCE(h->impl, NULL);
 			}
-			list_move(&impl->api_node, &freelist);
+			list_move_tail(&impl->api_node, &freelist);
 		}
 	}
 	mutex_unlock(&dlm_hook_lock);
 
-	if (!list_empty(&freelist)) {
-		synchronize_rcu();
-		list_for_each_entry_safe(impl, tmp, &freelist, api_node) {
-			list_del(&impl->api_node);
-			kfree(impl);
-		}
+	list_for_each_entry_safe(impl, tmp, &freelist, api_node) {
+		list_del(&impl->api_node);
+		kfree(impl);
 	}
 }
 
-static DROID_LKM_ENTRY __nocfi noinline void
+/*
+ * Detaches a consumer without calling module_put(THIS_MODULE) from inside
+ * droid_lkm_misc.ko's own .text: returns true so the consumer drops the
+ * provider reference after this function's epilogue returns.
+ */
+static DROID_LKM_ENTRY __nocfi noinline bool
 dlm_api_release(struct module *owner)
 {
 	struct dlm_consumer *c, *found = NULL;
 
 	if (!owner || owner == THIS_MODULE)
-		return;
+		return false;
 
 	/* Detach any lingering hooks and status callbacks before dropping ref. */
 	dlm_api_cleanup_owner_hooks(owner);
@@ -463,8 +538,9 @@ dlm_api_release(struct module *owner)
 
 	if (found) {
 		kfree(found);
-		module_put(THIS_MODULE);
+		return true;
 	}
+	return false;
 }
 
 static struct droid_lkm_misc_api dlm_api_table = {
@@ -498,16 +574,32 @@ static struct droid_lkm_misc_api dlm_api_table = {
 };
 
 /*
- * Single global non-exported symbol resolved by standalone feature modules via
+ * Non-sleeping bootstrap pin invoked by standalone consumers inside
+ * rcu_read_lock() before calling droid_lkm_misc_api_acquire().
+ */
+DROID_LKM_ENTRY __nocfi noinline struct module *
+droid_lkm_misc_api_pin(void)
+{
+	if (!smp_load_acquire(&dlm_api_ready))
+		return NULL;
+	if (!try_module_get(THIS_MODULE))
+		return NULL;
+	return THIS_MODULE;
+}
+
+/*
+ * Global non-exported symbol resolved by standalone feature modules via
  * KallRecon. Pins droid_lkm_misc via try_module_get(THIS_MODULE) until the
- * consumer calls api->release(THIS_MODULE).
+ * consumer calls api->release(THIS_MODULE) and drops api->provider.
  */
 DROID_LKM_ENTRY __nocfi noinline const struct droid_lkm_misc_api *
 droid_lkm_misc_api_acquire(u32 api_ver, struct module *owner, u32 feat_mask)
 {
-	struct dlm_consumer *c;
+	struct dlm_consumer *c, *existing;
 
 	if (api_ver != DROID_LKM_MISC_API_VER || !owner || owner == THIS_MODULE)
+		return ERR_PTR(-EINVAL);
+	if (!feat_mask || (feat_mask & ~DLM_FEAT_ALL))
 		return ERR_PTR(-EINVAL);
 
 	c = kzalloc(sizeof(*c), GFP_KERNEL);
@@ -519,6 +611,13 @@ droid_lkm_misc_api_acquire(u32 api_ver, struct module *owner, u32 feat_mask)
 		mutex_unlock(&dlm_api_lock);
 		kfree(c);
 		return ERR_PTR(-EAGAIN);
+	}
+	list_for_each_entry(existing, &dlm_api_consumers, node) {
+		if (existing->owner == owner) {
+			mutex_unlock(&dlm_api_lock);
+			kfree(c);
+			return ERR_PTR(-EALREADY);
+		}
 	}
 	if (feat_mask & dlm_api_builtin_mask) {
 		mutex_unlock(&dlm_api_lock);
@@ -552,6 +651,7 @@ void dlm_api_init(u32 builtin_features)
 	mutex_lock(&dlm_api_lock);
 	dlm_api_builtin_mask = builtin_features;
 	dlm_api_table.builtin_features = builtin_features;
+	dlm_api_table.provider = THIS_MODULE;
 	smp_store_release(&dlm_api_ready, true);
 	mutex_unlock(&dlm_api_lock);
 }

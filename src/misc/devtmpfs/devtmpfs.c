@@ -30,7 +30,7 @@
  *     mount of devtmpfs is still alive, including one that was lazily unmounted
  *     and is waiting for its deferred cleanup. The internal mount is what keeps
  *     a superblock alive in the quiet case, so it is dropped by an explicit
- *     release step (/sys/module/droid_lkm_misc/parameters/release) before
+ *     release step (/sys/module/<module>/parameters/release) before
  *     unloading, the same discipline as unmounting a filesystem before rmmod.
  *   - Upstream sees every device register from early boot. This walks the
  *     devices that already exist first, through devices_kset.
@@ -69,6 +69,8 @@
 #include "misc.h"
 #include "misc_proc.h"
 #include "devtmpfs.h"
+
+struct mnt_idmap;
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 1, 0)
 /*
@@ -769,20 +771,12 @@ __nocfi noinline int droid_lkm_misc_devtmpfs_init(void)
 		return err;
 	}
 
-	err = droid_lkm_devtmpfs_ks.register_filesystem(&droid_lkm_devtmpfs_type);
-	if (err) {
-		droid_lkm_misc_err("devtmpfs: register failed: %d\n", err);
-		droid_lkm_misc_report("devtmpfs", "unsupported", "register failed");
-		goto out_unmount;
-	}
-	droid_lkm_devtmpfs_registered = true;
-
 	if (droid_lkm_devtmpfs_ks.get_task_cred) {
 		droid_lkm_devtmpfs_node_cred = droid_lkm_devtmpfs_ks.get_task_cred(current);
 		if (!droid_lkm_devtmpfs_node_cred) {
 			err = -ENOMEM;
 			droid_lkm_misc_err("devtmpfs: cannot take loader credentials\n");
-			goto out_unregister;
+			goto out_unmount;
 		}
 	}
 
@@ -818,6 +812,14 @@ __nocfi noinline int droid_lkm_misc_devtmpfs_init(void)
 		goto out_unhook_add;
 	}
 
+	err = droid_lkm_devtmpfs_ks.register_filesystem(&droid_lkm_devtmpfs_type);
+	if (err) {
+		droid_lkm_misc_err("devtmpfs: register failed: %d\n", err);
+		droid_lkm_misc_report("devtmpfs", "unsupported", "register failed");
+		goto out_unhook_del;
+	}
+	droid_lkm_devtmpfs_registered = true;
+
 	droid_lkm_devtmpfs_populate();
 
 	droid_lkm_devtmpfs_initial = atomic_long_read(&droid_lkm_devtmpfs_nodes);
@@ -826,6 +828,9 @@ __nocfi noinline int droid_lkm_misc_devtmpfs_init(void)
 
 	return 0;
 
+out_unhook_del:
+	if (!dlm_hook_remove(&droid_lkm_devtmpfs_del_hook))
+		WRITE_ONCE(droid_lkm_devtmpfs_del_orig, NULL);
 out_unhook_add:
 	if (!dlm_hook_remove(&droid_lkm_devtmpfs_add_hook))
 		WRITE_ONCE(droid_lkm_devtmpfs_add_orig, NULL);
@@ -837,9 +842,6 @@ out_creds:
 		put_cred(droid_lkm_devtmpfs_node_cred);
 		droid_lkm_devtmpfs_node_cred = NULL;
 	}
-out_unregister:
-	droid_lkm_devtmpfs_ks.unregister_filesystem(&droid_lkm_devtmpfs_type);
-	droid_lkm_devtmpfs_registered = false;
 out_unmount:
 	droid_lkm_devtmpfs_ks.kern_unmount(droid_lkm_devtmpfs_mnt);
 	droid_lkm_devtmpfs_mnt = NULL;

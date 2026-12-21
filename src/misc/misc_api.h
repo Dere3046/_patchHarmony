@@ -23,6 +23,7 @@ struct module;
 #define DLM_FEAT_XT			(1U << 0)
 #define DLM_FEAT_DEVTMPFS		(1U << 1)
 #define DLM_FEAT_USERNS			(1U << 2)
+#define DLM_FEAT_ALL			(DLM_FEAT_XT | DLM_FEAT_DEVTMPFS | DLM_FEAT_USERNS)
 
 /* Must match enum ds_hook_route and enum ds_hook_guard in ds_hook.h. */
 enum dlm_hook_route {
@@ -53,9 +54,14 @@ struct droid_lkm_misc_api {
 	u32 version;
 	u32 size;
 	u32 builtin_features;
+	struct module *provider;
 
-	/* Lifecycle: pairs with droid_lkm_misc_api_acquire(). */
-	void (*release)(struct module *owner);
+	/*
+	 * Lifecycle: pairs with droid_lkm_misc_api_acquire().
+	 * Returns true if a consumer ref was detached; caller MUST call
+	 * module_put(api->provider) after this function returns.
+	 */
+	bool (*release)(struct module *owner);
 
 	/* Symbol lookup (backed by droid_lkm_misc's ds_compat_sym). */
 	unsigned long (*sym)(const char *name);
@@ -101,9 +107,14 @@ struct droid_lkm_misc_api {
 };
 
 /*
- * Single non-exported entry point in droid_lkm_misc.ko resolved by standalone
- * consumers via KallRecon. Returns ERR_PTR(-errno) on failure.
+ * Non-exported entry points in droid_lkm_misc.ko resolved by standalone
+ * consumers via KallRecon:
+ *   - droid_lkm_misc_api_pin(): non-sleeping, invoked inside rcu_read_lock()
+ *     to pin droid_lkm_misc.ko before calling acquire().
+ *   - droid_lkm_misc_api_acquire(): registers consumer and returns the service
+ *     table (or ERR_PTR(-errno) on failure).
  */
+struct module *droid_lkm_misc_api_pin(void);
 const struct droid_lkm_misc_api *droid_lkm_misc_api_acquire(u32 api_ver,
 							    struct module *owner,
 							    u32 feat_mask);

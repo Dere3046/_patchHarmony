@@ -26,6 +26,16 @@ static int __init droid_lkm_userns_mod_init(void)
 
 	ret = droid_lkm_userns_init();
 	if (ret) {
+		if (droid_lkm_userns_is_resident()) {
+			/*
+			 * Irreversible callbacks (e.g. LSM splice) remain live:
+			 * returning < 0 would let do_init_module() unmap our
+			 * text, so stay loaded and keep droid_lkm_misc pinned.
+			 */
+			droid_lkm_misc_err("userns init failed (%d) while resident; staying loaded to prevent UAF\n",
+					   ret);
+			return 0;
+		}
 		dlm_client_exit();
 		return ret;
 	}

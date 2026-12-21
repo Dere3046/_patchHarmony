@@ -224,9 +224,9 @@ ccflags-y += -DCONFIG_KERNSC_PATCH -DCONFIG_KERNSC_DISCOVER
 all:
 	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y) $(droid_lkm_misc-y) $(DLM_STANDALONE_OBJS))))
 	# 6.18 kbuild derives src from srcroot, older kernels ignore it
-	make -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) modules
+	$(MAKE) -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) modules
 clean:
-	make -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) clean
+	$(MAKE) -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) clean
 
 module:
 	gradle -q packageModule
