@@ -16,14 +16,6 @@ static unsigned long __nocfi droid_lkm_misc_resolve(const char *name)
 }
 
 /* Some 5.15 KMIs export only the uninterruptible acquire operations. */
-__nocfi noinline int droid_lkm_misc_down_write_killable(struct rw_semaphore *sem)
-{
-	if (droid_lkm_misc_ks.down_write_killable)
-		return droid_lkm_misc_ks.down_write_killable(sem);
-	down_write(sem);
-	return 0;
-}
-
 __nocfi noinline int droid_lkm_misc_mutex_lock_killable(struct mutex *lock)
 {
 	if (droid_lkm_misc_ks.mutex_lock_killable)
@@ -50,24 +42,12 @@ __nocfi noinline int droid_lkm_misc_mutex_lock_killable(struct mutex *lock)
 
 int droid_lkm_misc_ksym_init(void)
 {
-	DROID_LKM_MISC_THUNK_OPT(xt_register_matches, "xt_register_matches",
-		typeof(droid_lkm_misc_ks.xt_register_matches));
-	DROID_LKM_MISC_THUNK_OPT(xt_unregister_matches, "xt_unregister_matches",
-		typeof(droid_lkm_misc_ks.xt_unregister_matches));
-	DROID_LKM_MISC_THUNK_OPT(inet_dev_addr_type, "inet_dev_addr_type",
-		typeof(droid_lkm_misc_ks.inet_dev_addr_type));
-	DROID_LKM_MISC_THUNK_OPT(ipv6_chk_addr, "ipv6_chk_addr",
-		typeof(droid_lkm_misc_ks.ipv6_chk_addr));
-	DROID_LKM_MISC_THUNK_OPT(__ipv6_addr_type, "__ipv6_addr_type",
-		typeof(droid_lkm_misc_ks.__ipv6_addr_type));
-	DROID_LKM_MISC_THUNK_OPT(__nf_ip6_route, "__nf_ip6_route",
-		typeof(droid_lkm_misc_ks.__nf_ip6_route));
+	droid_lkm_misc_thunk_missing = false;
+
 	DROID_LKM_MISC_THUNK_OPT(register_pernet_subsys, "register_pernet_subsys",
 		typeof(droid_lkm_misc_ks.register_pernet_subsys));
 	DROID_LKM_MISC_THUNK_OPT(unregister_pernet_subsys, "unregister_pernet_subsys",
 		typeof(droid_lkm_misc_ks.unregister_pernet_subsys));
-	DROID_LKM_MISC_THUNK_OPT(down_write_killable, "down_write_killable",
-		typeof(droid_lkm_misc_ks.down_write_killable));
 	DROID_LKM_MISC_THUNK_OPT(mutex_lock_killable, "mutex_lock_killable",
 		typeof(droid_lkm_misc_ks.mutex_lock_killable));
 
@@ -124,7 +104,6 @@ int droid_lkm_misc_ksym_init(void)
 /*
  * probe list for symbols later stages need, verbose builds only, so a device side bisect
  * can tell a missing symbol from a failed hook
- * stage 2a user namespace, 2b none yet, 2c devtmpfs
  */
 static const char *const droid_lkm_misc_probe_syms[] = {
 	"ksys_unshare",
@@ -151,11 +130,6 @@ static const char *const droid_lkm_misc_probe_syms[] = {
 	"cgroup_cancel_fork",
 	"cgroup_post_fork",
 	"devcgroup_check_permission",
-	"device_add",
-	"device_del",
-	"ramfs_init_fs_context",
-	"ramfs_kill_sb",
-	"init_special_inode",
 };
 
 void droid_lkm_misc_ksym_probe(void)

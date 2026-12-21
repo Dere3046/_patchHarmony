@@ -48,7 +48,6 @@
 #include "misc_ksym.h"
 #include "misc_proc.h"
 #include "userns.h"
-#include "ds_hook.h"
 /* how far above the text base a resolved callback is allowed to sit */
 #define DROID_LKM_USERNS_TEXT_WIN (64UL << 20)
 
@@ -73,11 +72,11 @@ struct user_namespace *droid_lkm_userns_init_uns;
  */
 static struct user_namespace droid_lkm_userns_dead_uns;
 
-static struct ds_hook droid_lkm_userns_copymntns_hook;
-static struct ds_hook droid_lkm_userns_fsctx_hook;
-static struct ds_hook droid_lkm_userns_copyuts_hook;
-static struct ds_hook droid_lkm_userns_copycgroup_hook;
-static struct ds_hook droid_lkm_userns_copytime_hook;
+static struct dlm_hook droid_lkm_userns_copymntns_hook;
+static struct dlm_hook droid_lkm_userns_fsctx_hook;
+static struct dlm_hook droid_lkm_userns_copyuts_hook;
+static struct dlm_hook droid_lkm_userns_copycgroup_hook;
+static struct dlm_hook droid_lkm_userns_copytime_hook;
 
 static bool droid_lkm_userns_pernet_registered;
 
@@ -184,7 +183,7 @@ struct userns_binding {
 static DEFINE_HASHTABLE(userns_bindings, 8);
 static DEFINE_SPINLOCK(userns_bindings_lock);
 static struct ida *proc_ids;
-static struct ds_hook droid_lkm_userns_ida_hook;
+static struct dlm_hook droid_lkm_userns_ida_hook;
 static typeof(&ida_free) droid_lkm_userns_ida_orig;
 
 static struct userns_binding *userns_prepare_binding(struct user_namespace *hint)
@@ -270,7 +269,7 @@ static struct userns_binding *userns_take_binding(unsigned int id)
 DROID_LKM_ENTRY __nocfi noinline void
 droid_lkm_userns_ida_wrap(struct ida *ida, unsigned int id)
 {
-	typeof(droid_lkm_userns_ida_orig) orig = ds_hook_call_orig(
+	typeof(droid_lkm_userns_ida_orig) orig = dlm_hook_call_orig(
 		&droid_lkm_userns_ida_hook, droid_lkm_userns_ida_orig);
 	struct userns_binding *binding = NULL;
 
@@ -280,7 +279,7 @@ droid_lkm_userns_ida_wrap(struct ida *ida, unsigned int id)
 		orig(ida, id);
 		userns_drop_binding(binding);
 	}
-	ds_hook_leave(&droid_lkm_userns_ida_hook);
+	dlm_hook_leave(&droid_lkm_userns_ida_hook);
 }
 
 DROID_LKM_ENTRY __nocfi noinline struct uts_namespace *
@@ -288,27 +287,27 @@ droid_lkm_userns_copyuts_wrap(unsigned long flags,
 			      struct user_namespace *user_ns,
 			      struct uts_namespace *old_ns)
 {
-	typeof(droid_lkm_userns_copyuts_orig) orig = ds_hook_call_orig(
+	typeof(droid_lkm_userns_copyuts_orig) orig = dlm_hook_call_orig(
 		&droid_lkm_userns_copyuts_hook, droid_lkm_userns_copyuts_orig);
 	struct uts_namespace *new_ns;
 	struct userns_binding *binding = NULL;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_copyuts_hook);
+		dlm_hook_leave(&droid_lkm_userns_copyuts_hook);
 		return ERR_PTR(-EAGAIN);
 	}
 
 	if (flags & CLONE_NEWUTS) {
 		binding = userns_prepare_binding(user_ns);
 		if (IS_ERR(binding)) {
-			ds_hook_leave(&droid_lkm_userns_copyuts_hook);
+			dlm_hook_leave(&droid_lkm_userns_copyuts_hook);
 			return ERR_CAST(binding);
 		}
 	}
 	new_ns = orig(flags, user_ns, old_ns);
 	userns_publish_binding(binding, new_ns, droid_lkm_misc_utsns_ns_off,
 			       droid_lkm_misc_utsns_user_ns_off);
-	ds_hook_leave(&droid_lkm_userns_copyuts_hook);
+	dlm_hook_leave(&droid_lkm_userns_copyuts_hook);
 	return new_ns;
 }
 
@@ -384,28 +383,28 @@ droid_lkm_userns_copycgroup_wrap(unsigned long flags,
 				 struct user_namespace *user_ns,
 				 struct cgroup_namespace *old_ns)
 {
-	typeof(droid_lkm_userns_copycgroup_orig) orig = ds_hook_call_orig(
+	typeof(droid_lkm_userns_copycgroup_orig) orig = dlm_hook_call_orig(
 		&droid_lkm_userns_copycgroup_hook,
 		droid_lkm_userns_copycgroup_orig);
 	struct cgroup_namespace *new_ns;
 	struct userns_binding *binding = NULL;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_copycgroup_hook);
+		dlm_hook_leave(&droid_lkm_userns_copycgroup_hook);
 		return ERR_PTR(-EAGAIN);
 	}
 
 	if (flags & CLONE_NEWCGROUP) {
 		binding = userns_prepare_binding(user_ns);
 		if (IS_ERR(binding)) {
-			ds_hook_leave(&droid_lkm_userns_copycgroup_hook);
+			dlm_hook_leave(&droid_lkm_userns_copycgroup_hook);
 			return ERR_CAST(binding);
 		}
 	}
 	new_ns = orig(flags, user_ns, old_ns);
 	userns_publish_binding(binding, new_ns, droid_lkm_misc_cgroupns_ns_off,
 			       droid_lkm_misc_cgroupns_user_ns_off);
-	ds_hook_leave(&droid_lkm_userns_copycgroup_hook);
+	dlm_hook_leave(&droid_lkm_userns_copycgroup_hook);
 	return new_ns;
 }
 
@@ -414,27 +413,27 @@ droid_lkm_userns_copytime_wrap(unsigned long flags,
 			       struct user_namespace *user_ns,
 			       struct time_namespace *old_ns)
 {
-	typeof(droid_lkm_userns_copytime_orig) orig = ds_hook_call_orig(
+	typeof(droid_lkm_userns_copytime_orig) orig = dlm_hook_call_orig(
 		&droid_lkm_userns_copytime_hook, droid_lkm_userns_copytime_orig);
 	struct time_namespace *new_ns;
 	struct userns_binding *binding = NULL;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_copytime_hook);
+		dlm_hook_leave(&droid_lkm_userns_copytime_hook);
 		return ERR_PTR(-EAGAIN);
 	}
 
 	if (flags & CLONE_NEWTIME) {
 		binding = userns_prepare_binding(user_ns);
 		if (IS_ERR(binding)) {
-			ds_hook_leave(&droid_lkm_userns_copytime_hook);
+			dlm_hook_leave(&droid_lkm_userns_copytime_hook);
 			return ERR_CAST(binding);
 		}
 	}
 	new_ns = orig(flags, user_ns, old_ns);
 	userns_publish_binding(binding, new_ns, droid_lkm_misc_timens_ns_off,
 			       droid_lkm_misc_timens_user_ns_off);
-	ds_hook_leave(&droid_lkm_userns_copytime_hook);
+	dlm_hook_leave(&droid_lkm_userns_copytime_hook);
 	return new_ns;
 }
 
@@ -444,27 +443,27 @@ droid_lkm_userns_copymntns_wrap(unsigned long flags, struct mnt_namespace *ns,
 				struct fs_struct *new_fs)
 {
 	struct mnt_namespace *new_ns;
-	typeof(droid_lkm_userns_copymntns_orig) orig = ds_hook_call_orig(
+	typeof(droid_lkm_userns_copymntns_orig) orig = dlm_hook_call_orig(
 		&droid_lkm_userns_copymntns_hook,
 		droid_lkm_userns_copymntns_orig);
 	struct userns_binding *binding = NULL;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_copymntns_hook);
+		dlm_hook_leave(&droid_lkm_userns_copymntns_hook);
 		return ERR_PTR(-EAGAIN);
 	}
 
 	if (flags & CLONE_NEWNS) {
 		binding = userns_prepare_binding(user_ns);
 		if (IS_ERR(binding)) {
-			ds_hook_leave(&droid_lkm_userns_copymntns_hook);
+			dlm_hook_leave(&droid_lkm_userns_copymntns_hook);
 			return ERR_CAST(binding);
 		}
 	}
 	new_ns = orig(flags, ns, user_ns, new_fs);
 	userns_publish_binding(binding, new_ns, droid_lkm_misc_mntns_ns_off,
 			       droid_lkm_misc_mntns_user_ns_off);
-	ds_hook_leave(&droid_lkm_userns_copymntns_hook);
+	dlm_hook_leave(&droid_lkm_userns_copymntns_hook);
 	return new_ns;
 }
 
@@ -473,16 +472,16 @@ droid_lkm_userns_fsctx_wrap(struct file_system_type *type, unsigned int sb_flags
 {
 	struct fs_context *fc;
 	struct droid_lkm_userns *u;
-	typeof(droid_lkm_userns_fsctx_orig) orig = ds_hook_call_orig(
+	typeof(droid_lkm_userns_fsctx_orig) orig = dlm_hook_call_orig(
 		&droid_lkm_userns_fsctx_hook, droid_lkm_userns_fsctx_orig);
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_fsctx_hook);
+		dlm_hook_leave(&droid_lkm_userns_fsctx_hook);
 		return ERR_PTR(-EAGAIN);
 	}
 
 	fc = orig(type, sb_flags);
-	ds_hook_leave(&droid_lkm_userns_fsctx_hook);
+	dlm_hook_leave(&droid_lkm_userns_fsctx_hook);
 
 	/*
 	 * alloc_fs_context() took the owner from current_user_ns() and get_user_ns() took no
@@ -497,9 +496,9 @@ droid_lkm_userns_fsctx_wrap(struct file_system_type *type, unsigned int sb_flags
 	return fc;
 }
 
-static void droid_lkm_userns_remove_ns_hook(struct ds_hook *h, void **orig)
+static void droid_lkm_userns_remove_ns_hook(struct dlm_hook *h, void **orig)
 {
-	if (h->live && !ds_hook_remove(h))
+	if (h->live && !dlm_hook_remove(h))
 		WRITE_ONCE(*orig, NULL);
 }
 
@@ -539,39 +538,39 @@ int droid_lkm_userns_owner_init(void)
 		return -ENOENT;
 
 	/* Install the common consumer before any producer. */
-	ret = ds_hook_install_guard(&droid_lkm_userns_ida_hook, "ida_free",
+	ret = dlm_hook_install_guard(&droid_lkm_userns_ida_hook, "ida_free",
 				    "droid_lkm_userns_ida_wrap",
-				    DS_HOOK_GUARD_CALLER,
+				    DLM_HOOK_GUARD_CALLER,
 				    (void **)&droid_lkm_userns_ida_orig);
 	if (ret)
 		goto fail;
-	ret = ds_hook_install_guard(&droid_lkm_userns_copymntns_hook, "copy_mnt_ns",
+	ret = dlm_hook_install_guard(&droid_lkm_userns_copymntns_hook, "copy_mnt_ns",
 				    "droid_lkm_userns_copymntns_wrap",
-				    DS_HOOK_GUARD_CALLER,
+				    DLM_HOOK_GUARD_CALLER,
 				    (void **)&droid_lkm_userns_copymntns_orig);
 	if (ret)
 		goto fail;
-	ret = ds_hook_install_guard(&droid_lkm_userns_copyuts_hook, "copy_utsname",
+	ret = dlm_hook_install_guard(&droid_lkm_userns_copyuts_hook, "copy_utsname",
 				    "droid_lkm_userns_copyuts_wrap",
-				    DS_HOOK_GUARD_CALLER,
+				    DLM_HOOK_GUARD_CALLER,
 				    (void **)&droid_lkm_userns_copyuts_orig);
 	if (ret)
 		goto fail;
-	ret = ds_hook_install_guard(&droid_lkm_userns_copycgroup_hook, "copy_cgroup_ns",
+	ret = dlm_hook_install_guard(&droid_lkm_userns_copycgroup_hook, "copy_cgroup_ns",
 				    "droid_lkm_userns_copycgroup_wrap",
-				    DS_HOOK_GUARD_CALLER,
+				    DLM_HOOK_GUARD_CALLER,
 				    (void **)&droid_lkm_userns_copycgroup_orig);
 	if (ret)
 		goto fail;
-	ret = ds_hook_install_guard(&droid_lkm_userns_copytime_hook, "copy_time_ns",
+	ret = dlm_hook_install_guard(&droid_lkm_userns_copytime_hook, "copy_time_ns",
 				    "droid_lkm_userns_copytime_wrap",
-				    DS_HOOK_GUARD_CALLER,
+				    DLM_HOOK_GUARD_CALLER,
 				    (void **)&droid_lkm_userns_copytime_orig);
 	if (ret)
 		goto fail;
-	ret = ds_hook_install_guard(&droid_lkm_userns_fsctx_hook, "fs_context_for_mount",
+	ret = dlm_hook_install_guard(&droid_lkm_userns_fsctx_hook, "fs_context_for_mount",
 				    "droid_lkm_userns_fsctx_wrap",
-				    DS_HOOK_GUARD_CALLER,
+				    DLM_HOOK_GUARD_CALLER,
 				    (void **)&droid_lkm_userns_fsctx_orig);
 	if (ret)
 		goto fail;

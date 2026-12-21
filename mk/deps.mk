@@ -22,8 +22,10 @@ DEPS_LIB_ROOT := $(SDK_ROOT)/builtin/$(1)
 DEPS_LIB_PFX := .sdk/builtin/$(1)
 endif
 include $$(DEPS_LIB_ROOT)/deps.mk
-DEPS_OBJS_ALL += $$(addprefix $$(DEPS_LIB_PFX)/,$$(DEPS_LIB_OBJS))
-DEPS_INCS_ALL += $$(addprefix $$(DEPS_LIB_PFX)/,$$(DEPS_LIB_INCS))
+DEPS_OBJS_$(1) := $$(addprefix $$(DEPS_LIB_PFX)/,$$(DEPS_LIB_OBJS))
+DEPS_INCS_$(1) := $$(addprefix $$(DEPS_LIB_PFX)/,$$(DEPS_LIB_INCS))
+DEPS_OBJS_ALL += $$(DEPS_OBJS_$(1))
+DEPS_INCS_ALL += $$(DEPS_INCS_$(1))
 $$(foreach d,$$(DEPS_LIB_DEPS),$$(eval $$(call dep_register,$$(d))))
 endif
 endef

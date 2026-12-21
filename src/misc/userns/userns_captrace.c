@@ -25,11 +25,10 @@
 #include "misc.h"
 #include "misc_ksym.h"
 #include "userns.h"
-#include "ds_hook.h"
 
 bool droid_lkm_userns_captrace_on;
 
-static struct ds_hook droid_lkm_userns_cap_hook;
+static struct dlm_hook droid_lkm_userns_cap_hook;
 static int (*droid_lkm_userns_cap_orig)(const struct cred *cred,
 					struct user_namespace *targ_ns,
 					int cap, unsigned int opts);
@@ -48,15 +47,15 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_userns_cap_wrap(const struct cred
 		    unsigned int);
 	int ret;
 
-	orig = ds_hook_call_orig(&droid_lkm_userns_cap_hook,
-				 droid_lkm_userns_cap_orig);
+	orig = dlm_hook_call_orig(&droid_lkm_userns_cap_hook,
+				  droid_lkm_userns_cap_orig);
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_cap_hook);
+		dlm_hook_leave(&droid_lkm_userns_cap_hook);
 		return -EPERM;
 	}
 
 	ret = orig(cred, targ_ns, cap, opts);
-	ds_hook_leave(&droid_lkm_userns_cap_hook);
+	dlm_hook_leave(&droid_lkm_userns_cap_hook);
 
 	if (ret)
 		droid_lkm_userns_trace_denied(cred, targ_ns, cap, caller);
@@ -95,17 +94,17 @@ int droid_lkm_userns_captrace_init(void)
 	if (!droid_lkm_userns_init_uns)
 		return -ENOENT;
 
-	ret = ds_hook_install_guard(&droid_lkm_userns_cap_hook, "cap_capable",
-				    "droid_lkm_userns_cap_wrap",
-				    DS_HOOK_GUARD_CALLER,
-				    (void **)&droid_lkm_userns_cap_orig);
+	ret = dlm_hook_install_guard(&droid_lkm_userns_cap_hook, "cap_capable",
+				     "droid_lkm_userns_cap_wrap",
+				     DLM_HOOK_GUARD_CALLER,
+				     (void **)&droid_lkm_userns_cap_orig);
 	if (ret) {
 		droid_lkm_misc_warn("cap trace: hook failed: %d\n", ret);
 		return ret;
 	}
 
 	droid_lkm_misc_info("cap trace on (%s)\n",
-			    ds_hook_route_name(droid_lkm_userns_cap_hook.route));
+			    dlm_hook_route_name(droid_lkm_userns_cap_hook.route));
 	return 0;
 }
 
@@ -114,6 +113,6 @@ void droid_lkm_userns_captrace_exit(void)
 	if (!droid_lkm_userns_cap_hook.live)
 		return;
 
-	if (!ds_hook_remove(&droid_lkm_userns_cap_hook))
+	if (!dlm_hook_remove(&droid_lkm_userns_cap_hook))
 		WRITE_ONCE(droid_lkm_userns_cap_orig, NULL);
 }

@@ -16,6 +16,7 @@
  * point where the write would take effect, not here.
  */
 
+#include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/mutex.h>
 #include <linux/proc_fs.h>
@@ -25,13 +26,14 @@
 #include "misc.h"
 #include "misc_proc.h"
 
-#define DROID_LKM_MISC_REPORT_SLOTS 24
+#define DROID_LKM_MISC_REPORT_SLOTS 32
 #define DROID_LKM_MISC_REPORT_NAME 28
 #define DROID_LKM_MISC_REPORT_STATE 14
 #define DROID_LKM_MISC_REPORT_DETAIL 72
 
 static struct {
 	bool used;
+	struct module *owner;
 	char name[DROID_LKM_MISC_REPORT_NAME];
 	char state[DROID_LKM_MISC_REPORT_STATE];
 	char detail[DROID_LKM_MISC_REPORT_DETAIL];
@@ -40,19 +42,23 @@ static struct {
 
 static DEFINE_MUTEX(droid_lkm_misc_report_lock);
 
-/* the slot for this name, the first free one or the one already holding it. caller holds the lock */
+/* the slot for this name, the existing one or the first free one. caller holds the lock */
 static int droid_lkm_misc_report_claim(const char *name)
 {
+	int free_idx = -1;
 	unsigned int i;
 
 	for (i = 0; i < DROID_LKM_MISC_REPORT_SLOTS; i++) {
-		if (droid_lkm_misc_report_slots[i].used &&
-		    strcmp(droid_lkm_misc_report_slots[i].name, name))
+		if (!droid_lkm_misc_report_slots[i].used) {
+			if (free_idx < 0)
+				free_idx = i;
 			continue;
-		return i;
+		}
+		if (!strcmp(droid_lkm_misc_report_slots[i].name, name))
+			return i;
 	}
 
-	return -1;
+	return free_idx;
 }
 
 static struct proc_dir_entry *droid_lkm_misc_dir;
@@ -64,7 +70,8 @@ static struct proc_dir_entry *(*droid_lkm_misc_proc_create)(const char *name,
 static int (*droid_lkm_misc_proc_remove_subtree)(const char *name,
 		struct proc_dir_entry *parent);
 
-void droid_lkm_misc_report(const char *name, const char *state, const char *detail)
+void droid_lkm_misc_report_owned(struct module *owner, const char *name,
+				 const char *state, const char *detail)
 {
 	int i;
 
@@ -81,6 +88,7 @@ void droid_lkm_misc_report(const char *name, const char *state, const char *deta
 	}
 
 	droid_lkm_misc_report_slots[i].used = true;
+	droid_lkm_misc_report_slots[i].owner = owner ? owner : THIS_MODULE;
 	droid_lkm_misc_report_slots[i].live = NULL;
 	strscpy(droid_lkm_misc_report_slots[i].name, name,
 		sizeof(droid_lkm_misc_report_slots[i].name));
@@ -92,8 +100,9 @@ void droid_lkm_misc_report(const char *name, const char *state, const char *deta
 	mutex_unlock(&droid_lkm_misc_report_lock);
 }
 
-void droid_lkm_misc_report_live(const char *name, const char *state,
-				void (*live)(char *buf, size_t size))
+void droid_lkm_misc_report_live_owned(struct module *owner, const char *name,
+				      const char *state,
+				      void (*live)(char *buf, size_t size))
 {
 	int i;
 
@@ -110,6 +119,7 @@ void droid_lkm_misc_report_live(const char *name, const char *state,
 	}
 
 	droid_lkm_misc_report_slots[i].used = true;
+	droid_lkm_misc_report_slots[i].owner = owner ? owner : THIS_MODULE;
 	droid_lkm_misc_report_slots[i].live = live;
 	strscpy(droid_lkm_misc_report_slots[i].name, name,
 		sizeof(droid_lkm_misc_report_slots[i].name));
@@ -120,7 +130,29 @@ void droid_lkm_misc_report_live(const char *name, const char *state,
 	mutex_unlock(&droid_lkm_misc_report_lock);
 }
 
-unsigned int droid_lkm_misc_report_count(const char *state)
+void droid_lkm_misc_report_clear_owner(struct module *owner)
+{
+	unsigned int i;
+
+	if (!owner)
+		return;
+
+	mutex_lock(&droid_lkm_misc_report_lock);
+	for (i = 0; i < DROID_LKM_MISC_REPORT_SLOTS; i++) {
+		if (!droid_lkm_misc_report_slots[i].used ||
+		    droid_lkm_misc_report_slots[i].owner != owner)
+			continue;
+		droid_lkm_misc_report_slots[i].used = false;
+		droid_lkm_misc_report_slots[i].owner = NULL;
+		droid_lkm_misc_report_slots[i].live = NULL;
+		droid_lkm_misc_report_slots[i].name[0] = '\0';
+		droid_lkm_misc_report_slots[i].state[0] = '\0';
+		droid_lkm_misc_report_slots[i].detail[0] = '\0';
+	}
+	mutex_unlock(&droid_lkm_misc_report_lock);
+}
+
+unsigned int droid_lkm_misc_report_count_raw(const char *state)
 {
 	unsigned int i, count = 0;
 
@@ -138,54 +170,13 @@ unsigned int droid_lkm_misc_report_count(const char *state)
 	return count;
 }
 
-ssize_t droid_lkm_misc_proc_read_text(char __user *ubuf, size_t count,
-				      loff_t *ppos, const char *text, int len)
+static loff_t droid_lkm_misc_proc_llseek(struct file *file, loff_t offset,
+					 int whence)
 {
-	if (*ppos < 0)
-		return -EINVAL;
-
-	if (*ppos >= len)
-		return 0;
-
-	if (count > len - *ppos)
-		count = len - *ppos;
-
-	if (copy_to_user(ubuf, text + *ppos, count))
-		return -EFAULT;
-
-	*ppos += count;
-
-	return count;
+	return droid_lkm_misc_proc_llseek_impl(file, offset, whence);
 }
 
-loff_t droid_lkm_misc_proc_llseek(struct file *file, loff_t offset, int whence)
-{
-	loff_t pos;
-
-	switch (whence) {
-	case SEEK_SET:
-		pos = offset;
-		break;
-	case SEEK_CUR:
-		pos = file->f_pos + offset;
-		break;
-	/* these files carry no size, so SEEK_END is the start plus offset */
-	case SEEK_END:
-		pos = offset;
-		break;
-	default:
-		return -EINVAL;
-	}
-
-	if (pos < 0)
-		return -EINVAL;
-
-	file->f_pos = pos;
-
-	return pos;
-}
-
-static int droid_lkm_misc_report_text(char *buf, int size)
+static __nocfi noinline int droid_lkm_misc_report_text(char *buf, int size)
 {
 	char detail[DROID_LKM_MISC_REPORT_DETAIL];
 	int len = 0;

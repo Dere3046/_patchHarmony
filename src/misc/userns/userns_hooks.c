@@ -46,7 +46,6 @@
 #include "misc_ksym.h"
 #include "misc_proc.h"
 #include "userns.h"
-#include "ds_hook.h"
 #include "ds_shapes.h"
 
 /* fs/internal.h is not a module header; these are the kernel's own declarations */
@@ -56,25 +55,25 @@ int chown_common(const struct path *path, uid_t user, gid_t group);
 bool droid_lkm_userns_has_cred_security;
 static bool droid_lkm_userns_ready;
 
-static struct ds_hook droid_lkm_userns_unshare_hook;
-static struct ds_hook droid_lkm_userns_creds_hook;
-static struct ds_hook droid_lkm_userns_inodecap_hook;
-static struct ds_hook droid_lkm_userns_mountcap_hook;
-static struct ds_hook droid_lkm_userns_seccap_hook;
-static struct ds_hook droid_lkm_userns_chown_hook;
-static struct ds_hook droid_lkm_userns_fchownat_hook;
-static struct ds_hook droid_lkm_userns_fchown_hook;
-static struct ds_hook droid_lkm_userns_chroot_hook;
-static struct ds_hook droid_lkm_userns_incuc_hook;
-static struct ds_hook droid_lkm_userns_allocuc_hook;
+static struct dlm_hook droid_lkm_userns_unshare_hook;
+static struct dlm_hook droid_lkm_userns_creds_hook;
+static struct dlm_hook droid_lkm_userns_inodecap_hook;
+static struct dlm_hook droid_lkm_userns_mountcap_hook;
+static struct dlm_hook droid_lkm_userns_seccap_hook;
+static struct dlm_hook droid_lkm_userns_chown_hook;
+static struct dlm_hook droid_lkm_userns_fchownat_hook;
+static struct dlm_hook droid_lkm_userns_fchown_hook;
+static struct dlm_hook droid_lkm_userns_chroot_hook;
+static struct dlm_hook droid_lkm_userns_incuc_hook;
+static struct dlm_hook droid_lkm_userns_allocuc_hook;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 14, 0)
-static struct ds_hook droid_lkm_userns_setcreduc_hook;
+static struct dlm_hook droid_lkm_userns_setcreduc_hook;
 #endif
 
 /* Fallback credential accounting hooks (used only when LSM splice is unavailable) */
-static struct ds_hook droid_lkm_userns_prepcred_hook;
-static struct ds_hook droid_lkm_userns_putcred_hook;
-static struct ds_hook droid_lkm_userns_transfer_hook;
+static struct dlm_hook droid_lkm_userns_prepcred_hook;
+static struct dlm_hook droid_lkm_userns_putcred_hook;
+static struct dlm_hook droid_lkm_userns_transfer_hook;
 
 static int (*droid_lkm_userns_unshare_orig)(unsigned long flags);
 static int (*droid_lkm_userns_creds_orig)(struct task_struct *p,
@@ -106,7 +105,7 @@ static int (*droid_lkm_userns_setcreduc_orig)(struct cred *new);
 #endif
 
 #define DROID_LKM_USERNS_ORIG(_name)                                           \
-	ds_hook_call_orig(&droid_lkm_userns_##_name##_hook,                    \
+	dlm_hook_call_orig(&droid_lkm_userns_##_name##_hook,                    \
 			  droid_lkm_userns_##_name##_orig)
 
 DROID_LKM_ENTRY __nocfi noinline struct cred *droid_lkm_userns_prepcred_wrap(void)
@@ -116,12 +115,12 @@ DROID_LKM_ENTRY __nocfi noinline struct cred *droid_lkm_userns_prepcred_wrap(voi
 	typeof(droid_lkm_userns_prepcred_orig) orig = DROID_LKM_USERNS_ORIG(prepcred);
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_prepcred_hook);
+		dlm_hook_leave(&droid_lkm_userns_prepcred_hook);
 		return NULL;
 	}
 
 	new = orig();
-	ds_hook_leave(&droid_lkm_userns_prepcred_hook);
+	dlm_hook_leave(&droid_lkm_userns_prepcred_hook);
 	if (!new)
 		return NULL;
 
@@ -165,7 +164,7 @@ DROID_LKM_ENTRY __nocfi noinline void droid_lkm_userns_putcred_wrap(struct cred 
 
 	if (orig)
 		orig(cred);
-	ds_hook_leave(&droid_lkm_userns_putcred_hook);
+	dlm_hook_leave(&droid_lkm_userns_putcred_hook);
 
 	if (u)
 		droid_lkm_userns_put(u);
@@ -202,7 +201,7 @@ droid_lkm_userns_transfer_wrap(struct cred *new, const struct cred *old)
 
 	if (orig)
 		orig(new, old);
-	ds_hook_leave(&droid_lkm_userns_transfer_hook);
+	dlm_hook_leave(&droid_lkm_userns_transfer_hook);
 }
 
 struct droid_lkm_userns_chroot_ctx {
@@ -364,7 +363,7 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_userns_seccap_wrap(const struct c
 	int ret;
 
 	ret = droid_lkm_userns_seccap_eval(cred, ns, cap, opts, orig);
-	ds_hook_leave(&droid_lkm_userns_seccap_hook);
+	dlm_hook_leave(&droid_lkm_userns_seccap_hook);
 	if (IS_ENABLED(CONFIG_LTO_CLANG_FULL) && ret &&
 	    unlikely(droid_lkm_userns_captrace_on))
 		droid_lkm_userns_trace_denied(cred, ns, cap,
@@ -459,7 +458,7 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_userns_unshare_wrap(unsigned long
 	typeof(droid_lkm_userns_unshare_orig) orig = DROID_LKM_USERNS_ORIG(unshare);
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_unshare_hook);
+		dlm_hook_leave(&droid_lkm_userns_unshare_hook);
 		return -EINVAL;
 	}
 
@@ -467,24 +466,24 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_userns_unshare_wrap(unsigned long
 	    (!(flags & CLONE_NEWUSER) &&
 	     (!(flags & USERNS_NEW_FLAGS) || !droid_lkm_userns_of(current)))) {
 		ret = orig(flags);
-		ds_hook_leave(&droid_lkm_userns_unshare_hook);
+		dlm_hook_leave(&droid_lkm_userns_unshare_hook);
 		return ret;
 	}
 	ret = userns_validate_unshare(flags, orig);
 	if (ret) {
-		ds_hook_leave(&droid_lkm_userns_unshare_hook);
+		dlm_hook_leave(&droid_lkm_userns_unshare_hook);
 		return ret;
 	}
 	if (!(flags & CLONE_NEWUSER)) {
 		ret = droid_lkm_userns_unshare_current(flags, orig);
-		ds_hook_leave(&droid_lkm_userns_unshare_hook);
+		dlm_hook_leave(&droid_lkm_userns_unshare_hook);
 		return ret;
 	}
 
 	/* allocate before the kernel changes anything, so failure is free */
 	u = droid_lkm_userns_create(droid_lkm_userns_of(current));
 	if (IS_ERR(u)) {
-		ds_hook_leave(&droid_lkm_userns_unshare_hook);
+		dlm_hook_leave(&droid_lkm_userns_unshare_hook);
 		return PTR_ERR(u);
 	}
 
@@ -496,7 +495,7 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_userns_unshare_wrap(unsigned long
 	rb = droid_lkm_misc_ks.prepare_creds();
 	if (!rb) {
 		droid_lkm_userns_put(u);
-		ds_hook_leave(&droid_lkm_userns_unshare_hook);
+		dlm_hook_leave(&droid_lkm_userns_unshare_hook);
 		return -ENOMEM;
 	}
 
@@ -504,7 +503,7 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_userns_unshare_wrap(unsigned long
 	if (ret) {
 		put_cred(rb);
 		droid_lkm_userns_put(u);
-		ds_hook_leave(&droid_lkm_userns_unshare_hook);
+		dlm_hook_leave(&droid_lkm_userns_unshare_hook);
 		return ret;
 	}
 
@@ -515,7 +514,7 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_userns_unshare_wrap(unsigned long
 	 */
 	rest = (flags & ~CLONE_NEWUSER) | CLONE_THREAD | CLONE_FS;
 	ret = droid_lkm_userns_unshare_current(rest, orig);
-	ds_hook_leave(&droid_lkm_userns_unshare_hook);
+	dlm_hook_leave(&droid_lkm_userns_unshare_hook);
 	if (ret) {
 		droid_lkm_misc_ks.commit_creds(rb);
 		droid_lkm_userns_put(u);
@@ -546,13 +545,13 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_userns_creds_wrap(struct task_str
 	typeof(droid_lkm_userns_creds_orig) orig = DROID_LKM_USERNS_ORIG(creds);
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_creds_hook);
+		dlm_hook_leave(&droid_lkm_userns_creds_hook);
 		return -EINVAL;
 	}
 
 	if (!(clone_flags & CLONE_NEWUSER) || !smp_load_acquire(&droid_lkm_userns_ready)) {
 		ret = orig(p, clone_flags);
-		ds_hook_leave(&droid_lkm_userns_creds_hook);
+		dlm_hook_leave(&droid_lkm_userns_creds_hook);
 		return ret;
 	}
 
@@ -561,19 +560,19 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_userns_creds_wrap(struct task_str
 	 * a thread group (CLONE_THREAD) or root/cwd fs_struct (CLONE_FS).
 	 */
 	if (clone_flags & (CLONE_THREAD | CLONE_FS)) {
-		ds_hook_leave(&droid_lkm_userns_creds_hook);
+		dlm_hook_leave(&droid_lkm_userns_creds_hook);
 		return -EINVAL;
 	}
 
 	u = droid_lkm_userns_create(droid_lkm_userns_of(current));
 	if (IS_ERR(u)) {
-		ds_hook_leave(&droid_lkm_userns_creds_hook);
+		dlm_hook_leave(&droid_lkm_userns_creds_hook);
 		return PTR_ERR(u);
 	}
 
 	rest = clone_flags & ~CLONE_NEWUSER;
 	ret = orig(p, rest);
-	ds_hook_leave(&droid_lkm_userns_creds_hook);
+	dlm_hook_leave(&droid_lkm_userns_creds_hook);
 	if (ret) {
 		droid_lkm_userns_put(u);
 		return ret;
@@ -611,12 +610,12 @@ DROID_LKM_ENTRY __nocfi noinline bool droid_lkm_userns_inodecap_wrap(DROID_LKM_I
 	bool ok;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_inodecap_hook);
+		dlm_hook_leave(&droid_lkm_userns_inodecap_hook);
 		return false;
 	}
 
 	ok = orig(DROID_LKM_IDMAP_PASS inode, cap);
-	ds_hook_leave(&droid_lkm_userns_inodecap_hook);
+	dlm_hook_leave(&droid_lkm_userns_inodecap_hook);
 	if (ok)
 		return true;
 
@@ -648,7 +647,7 @@ DROID_LKM_ENTRY __nocfi noinline bool droid_lkm_userns_mountcap_wrap(struct fs_c
 	bool ok;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_mountcap_hook);
+		dlm_hook_leave(&droid_lkm_userns_mountcap_hook);
 		return false;
 	}
 
@@ -667,7 +666,7 @@ DROID_LKM_ENTRY __nocfi noinline bool droid_lkm_userns_mountcap_wrap(struct fs_c
 	}
 
 	ok = orig(fc);
-	ds_hook_leave(&droid_lkm_userns_mountcap_hook);
+	dlm_hook_leave(&droid_lkm_userns_mountcap_hook);
 	if (ok)
 		return true;
 
@@ -699,7 +698,7 @@ droid_lkm_userns_chown_wrap(const struct path *path, uid_t user, gid_t group)
 	int ret;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_chown_hook);
+		dlm_hook_leave(&droid_lkm_userns_chown_hook);
 		return -EINVAL;
 	}
 
@@ -708,7 +707,7 @@ droid_lkm_userns_chown_wrap(const struct path *path, uid_t user, gid_t group)
 		if (user != (uid_t)-1) {
 			id = droid_lkm_userns_map_down(u, user, true);
 			if (id == DROID_LKM_USERNS_ID_UNMAPPED) {
-				ds_hook_leave(&droid_lkm_userns_chown_hook);
+				dlm_hook_leave(&droid_lkm_userns_chown_hook);
 				return -EINVAL;
 			}
 			user = id;
@@ -716,7 +715,7 @@ droid_lkm_userns_chown_wrap(const struct path *path, uid_t user, gid_t group)
 		if (group != (gid_t)-1) {
 			id = droid_lkm_userns_map_down(u, group, false);
 			if (id == DROID_LKM_USERNS_ID_UNMAPPED) {
-				ds_hook_leave(&droid_lkm_userns_chown_hook);
+				dlm_hook_leave(&droid_lkm_userns_chown_hook);
 				return -EINVAL;
 			}
 			group = id;
@@ -724,7 +723,7 @@ droid_lkm_userns_chown_wrap(const struct path *path, uid_t user, gid_t group)
 	}
 
 	ret = orig(path, user, group);
-	ds_hook_leave(&droid_lkm_userns_chown_hook);
+	dlm_hook_leave(&droid_lkm_userns_chown_hook);
 	return ret;
 }
 
@@ -740,11 +739,11 @@ droid_lkm_userns_fchownat_wrap(const struct pt_regs *regs)
 	long ret;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_fchownat_hook);
+		dlm_hook_leave(&droid_lkm_userns_fchownat_hook);
 		return -EINVAL;
 	}
 	if (!regs) {
-		ds_hook_leave(&droid_lkm_userns_fchownat_hook);
+		dlm_hook_leave(&droid_lkm_userns_fchownat_hook);
 		return -EFAULT;
 	}
 
@@ -755,7 +754,7 @@ droid_lkm_userns_fchownat_wrap(const struct pt_regs *regs)
 		if ((uid_t)local_regs.regs[2] != (uid_t)-1) {
 			id = droid_lkm_userns_map_down(u, (uid_t)local_regs.regs[2], true);
 			if (id == DROID_LKM_USERNS_ID_UNMAPPED) {
-				ds_hook_leave(&droid_lkm_userns_fchownat_hook);
+				dlm_hook_leave(&droid_lkm_userns_fchownat_hook);
 				return -EINVAL;
 			}
 			local_regs.regs[2] = id;
@@ -763,19 +762,19 @@ droid_lkm_userns_fchownat_wrap(const struct pt_regs *regs)
 		if ((gid_t)local_regs.regs[3] != (gid_t)-1) {
 			id = droid_lkm_userns_map_down(u, (gid_t)local_regs.regs[3], false);
 			if (id == DROID_LKM_USERNS_ID_UNMAPPED) {
-				ds_hook_leave(&droid_lkm_userns_fchownat_hook);
+				dlm_hook_leave(&droid_lkm_userns_fchownat_hook);
 				return -EINVAL;
 			}
 			local_regs.regs[3] = id;
 		}
 
 		ret = orig(&local_regs);
-		ds_hook_leave(&droid_lkm_userns_fchownat_hook);
+		dlm_hook_leave(&droid_lkm_userns_fchownat_hook);
 		return ret;
 	}
 
 	ret = orig(regs);
-	ds_hook_leave(&droid_lkm_userns_fchownat_hook);
+	dlm_hook_leave(&droid_lkm_userns_fchownat_hook);
 	return ret;
 }
 
@@ -789,11 +788,11 @@ droid_lkm_userns_fchown_wrap(const struct pt_regs *regs)
 	long ret;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_fchown_hook);
+		dlm_hook_leave(&droid_lkm_userns_fchown_hook);
 		return -EINVAL;
 	}
 	if (!regs) {
-		ds_hook_leave(&droid_lkm_userns_fchown_hook);
+		dlm_hook_leave(&droid_lkm_userns_fchown_hook);
 		return -EFAULT;
 	}
 
@@ -804,7 +803,7 @@ droid_lkm_userns_fchown_wrap(const struct pt_regs *regs)
 		if ((uid_t)local_regs.regs[1] != (uid_t)-1) {
 			id = droid_lkm_userns_map_down(u, (uid_t)local_regs.regs[1], true);
 			if (id == DROID_LKM_USERNS_ID_UNMAPPED) {
-				ds_hook_leave(&droid_lkm_userns_fchown_hook);
+				dlm_hook_leave(&droid_lkm_userns_fchown_hook);
 				return -EINVAL;
 			}
 			local_regs.regs[1] = id;
@@ -812,19 +811,19 @@ droid_lkm_userns_fchown_wrap(const struct pt_regs *regs)
 		if ((gid_t)local_regs.regs[2] != (gid_t)-1) {
 			id = droid_lkm_userns_map_down(u, (gid_t)local_regs.regs[2], false);
 			if (id == DROID_LKM_USERNS_ID_UNMAPPED) {
-				ds_hook_leave(&droid_lkm_userns_fchown_hook);
+				dlm_hook_leave(&droid_lkm_userns_fchown_hook);
 				return -EINVAL;
 			}
 			local_regs.regs[2] = id;
 		}
 
 		ret = orig(&local_regs);
-		ds_hook_leave(&droid_lkm_userns_fchown_hook);
+		dlm_hook_leave(&droid_lkm_userns_fchown_hook);
 		return ret;
 	}
 
 	ret = orig(regs);
-	ds_hook_leave(&droid_lkm_userns_fchown_hook);
+	dlm_hook_leave(&droid_lkm_userns_fchown_hook);
 	return ret;
 }
 
@@ -850,11 +849,11 @@ droid_lkm_userns_chroot_wrap(const struct pt_regs *regs)
 	long ret;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_chroot_hook);
+		dlm_hook_leave(&droid_lkm_userns_chroot_hook);
 		return -EINVAL;
 	}
 	if (!regs) {
-		ds_hook_leave(&droid_lkm_userns_chroot_hook);
+		dlm_hook_leave(&droid_lkm_userns_chroot_hook);
 		return -EFAULT;
 	}
 
@@ -862,13 +861,13 @@ droid_lkm_userns_chroot_wrap(const struct pt_regs *regs)
 	u = cred ? droid_lkm_userns_from_ns(cred->user_ns) : NULL;
 	if (!u) {
 		ret = orig(regs);
-		ds_hook_leave(&droid_lkm_userns_chroot_hook);
+		dlm_hook_leave(&droid_lkm_userns_chroot_hook);
 		return ret;
 	}
 
 	if (!cap_raised(cred->cap_effective, CAP_SYS_CHROOT) ||
 	    (!u->privileged && !droid_lkm_misc_task_has_nnp(current))) {
-		ds_hook_leave(&droid_lkm_userns_chroot_hook);
+		dlm_hook_leave(&droid_lkm_userns_chroot_hook);
 		return -EPERM;
 	}
 
@@ -886,7 +885,7 @@ droid_lkm_userns_chroot_wrap(const struct pt_regs *regs)
 	atomic_dec(&droid_lkm_userns_chroot_active);
 	spin_unlock_irqrestore(&droid_lkm_userns_chroot_lock, flags);
 
-	ds_hook_leave(&droid_lkm_userns_chroot_hook);
+	dlm_hook_leave(&droid_lkm_userns_chroot_hook);
 	return ret;
 }
 
@@ -908,7 +907,7 @@ droid_lkm_userns_incuc_wrap(struct user_namespace *ns, kuid_t uid,
 	struct ucounts *ret;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_incuc_hook);
+		dlm_hook_leave(&droid_lkm_userns_incuc_hook);
 		return NULL;
 	}
 
@@ -917,7 +916,7 @@ droid_lkm_userns_incuc_wrap(struct user_namespace *ns, kuid_t uid,
 		ns = droid_lkm_userns_init_uns;
 
 	ret = orig(ns, uid, type);
-	ds_hook_leave(&droid_lkm_userns_incuc_hook);
+	dlm_hook_leave(&droid_lkm_userns_incuc_hook);
 	return ret;
 }
 
@@ -929,7 +928,7 @@ droid_lkm_userns_allocuc_wrap(struct user_namespace *ns, kuid_t uid)
 	struct ucounts *ret;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_allocuc_hook);
+		dlm_hook_leave(&droid_lkm_userns_allocuc_hook);
 		return NULL;
 	}
 
@@ -938,7 +937,7 @@ droid_lkm_userns_allocuc_wrap(struct user_namespace *ns, kuid_t uid)
 		ns = droid_lkm_userns_init_uns;
 
 	ret = orig(ns, uid);
-	ds_hook_leave(&droid_lkm_userns_allocuc_hook);
+	dlm_hook_leave(&droid_lkm_userns_allocuc_hook);
 	return ret;
 }
 
@@ -952,14 +951,14 @@ droid_lkm_userns_setcreduc_wrap(struct cred *new)
 	int ret;
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_setcreduc_hook);
+		dlm_hook_leave(&droid_lkm_userns_setcreduc_hook);
 		return 0;
 	}
 
 	if (likely(!new ||
 		   READ_ONCE(new->user_ns) == droid_lkm_userns_init_uns)) {
 		ret = orig(new);
-		ds_hook_leave(&droid_lkm_userns_setcreduc_hook);
+		dlm_hook_leave(&droid_lkm_userns_setcreduc_hook);
 		return ret;
 	}
 
@@ -969,7 +968,7 @@ droid_lkm_userns_setcreduc_wrap(struct cred *new)
 		if (new->ucounts &&
 		    new->ucounts->ns == droid_lkm_userns_init_uns &&
 		    uid_eq(new->ucounts->uid, new->uid)) {
-			ds_hook_leave(&droid_lkm_userns_setcreduc_hook);
+			dlm_hook_leave(&droid_lkm_userns_setcreduc_hook);
 			return 0;
 		}
 		/*
@@ -980,36 +979,36 @@ droid_lkm_userns_setcreduc_wrap(struct cred *new)
 		WRITE_ONCE(new->user_ns, droid_lkm_userns_init_uns);
 		ret = orig(new);
 		WRITE_ONCE(new->user_ns, saved_uns);
-		ds_hook_leave(&droid_lkm_userns_setcreduc_hook);
+		dlm_hook_leave(&droid_lkm_userns_setcreduc_hook);
 		return ret;
 	}
 
 	ret = orig(new);
-	ds_hook_leave(&droid_lkm_userns_setcreduc_hook);
+	dlm_hook_leave(&droid_lkm_userns_setcreduc_hook);
 	return ret;
 }
 #endif
 
-static int droid_lkm_userns_hook_install(struct ds_hook *h, const char *sym,
+static int droid_lkm_userns_hook_install(struct dlm_hook *h, const char *sym,
 					 const char *wrap, void **orig,
-					 enum ds_hook_guard guard)
+					 enum dlm_hook_guard guard)
 {
 	int ret;
 
-	ret = ds_hook_install_guard(h, sym, wrap, guard, orig);
+	ret = dlm_hook_install_guard(h, sym, wrap, guard, orig);
 	if (ret) {
 		droid_lkm_misc_warn("hook %s failed: %d\n", sym, ret);
 		return ret;
 	}
 
 	droid_lkm_misc_dbg("hook %-28s route=%s addr=0x%lx orig=0x%lx\n",
-			   sym, ds_hook_route_name(h->route), h->addr, h->orig);
+			   sym, dlm_hook_route_name(h->route), h->addr, h->orig);
 	return 0;
 }
 
-static void droid_lkm_userns_unhook(struct ds_hook *h, void **orig)
+static void droid_lkm_userns_unhook(struct dlm_hook *h, void **orig)
 {
-	if (h->live && !ds_hook_remove(h)) {
+	if (h->live && !dlm_hook_remove(h)) {
 		if (orig)
 			WRITE_ONCE(*orig, NULL);
 	}
@@ -1037,21 +1036,21 @@ int droid_lkm_userns_hooks_init(void)
 		&droid_lkm_userns_seccap_hook,
 		IS_ENABLED(CONFIG_LTO_CLANG_FULL) ? "cap_capable" : "security_capable",
 		"droid_lkm_userns_seccap_wrap",
-		(void **)&droid_lkm_userns_seccap_orig, DS_HOOK_GUARD_CALLER);
+		(void **)&droid_lkm_userns_seccap_orig, DLM_HOOK_GUARD_CALLER);
 	if (ret)
 		return ret;
 
 	ret = droid_lkm_userns_hook_install(
 		&droid_lkm_userns_inodecap_hook, "capable_wrt_inode_uidgid",
 		"droid_lkm_userns_inodecap_wrap",
-		(void **)&droid_lkm_userns_inodecap_orig, DS_HOOK_GUARD_CALLER);
+		(void **)&droid_lkm_userns_inodecap_orig, DLM_HOOK_GUARD_CALLER);
 	if (ret)
 		goto out_seccap;
 
 	ret = droid_lkm_userns_hook_install(
 		&droid_lkm_userns_mountcap_hook, "mount_capable",
 		"droid_lkm_userns_mountcap_wrap",
-		(void **)&droid_lkm_userns_mountcap_orig, DS_HOOK_GUARD_CALLER);
+		(void **)&droid_lkm_userns_mountcap_orig, DLM_HOOK_GUARD_CALLER);
 	if (ret)
 		goto out_inodecap;
 
@@ -1064,7 +1063,7 @@ int droid_lkm_userns_hooks_init(void)
 	ret = droid_lkm_userns_hook_install(
 		&droid_lkm_userns_incuc_hook, "inc_ucount",
 		"droid_lkm_userns_incuc_wrap",
-		(void **)&droid_lkm_userns_incuc_orig, DS_HOOK_GUARD_CALLER);
+		(void **)&droid_lkm_userns_incuc_orig, DLM_HOOK_GUARD_CALLER);
 	if (ret)
 		goto out_mountcap;
 
@@ -1077,7 +1076,7 @@ int droid_lkm_userns_hooks_init(void)
 				&droid_lkm_userns_allocuc_hook, "alloc_ucounts",
 				"droid_lkm_userns_allocuc_wrap",
 				(void **)&droid_lkm_userns_allocuc_orig,
-				DS_HOOK_GUARD_CALLER);
+				DLM_HOOK_GUARD_CALLER);
 			if (ret)
 				goto out_incuc;
 			has_alloc = true;
@@ -1090,7 +1089,7 @@ int droid_lkm_userns_hooks_init(void)
 				"set_cred_ucounts",
 				"droid_lkm_userns_setcreduc_wrap",
 				(void **)&droid_lkm_userns_setcreduc_orig,
-				DS_HOOK_GUARD_CALLER);
+				DLM_HOOK_GUARD_CALLER);
 			if (ret)
 				goto out_allocuc;
 			has_setcred = true;
@@ -1125,7 +1124,7 @@ int droid_lkm_userns_hooks_init(void)
 					   "chown_common",
 					   "droid_lkm_userns_chown_wrap",
 					   (void **)&droid_lkm_userns_chown_orig,
-					   DS_HOOK_GUARD_CALLER)) {
+					   DLM_HOOK_GUARD_CALLER)) {
 		droid_lkm_misc_report("userns chown map", "ready",
 				      "uid and gid translated at chown_common");
 	} else {
@@ -1133,14 +1132,14 @@ int droid_lkm_userns_hooks_init(void)
 			&droid_lkm_userns_fchownat_hook, "__arm64_sys_fchownat",
 			"droid_lkm_userns_fchownat_wrap",
 			(void **)&droid_lkm_userns_fchownat_orig,
-			DS_HOOK_GUARD_CALLER);
+			DLM_HOOK_GUARD_CALLER);
 		bool got_fd = droid_lkm_misc_sym("__arm64_sys_fchown") &&
 			      !droid_lkm_userns_hook_install(
 				      &droid_lkm_userns_fchown_hook,
 				      "__arm64_sys_fchown",
 				      "droid_lkm_userns_fchown_wrap",
 				      (void **)&droid_lkm_userns_fchown_orig,
-				      DS_HOOK_GUARD_CALLER);
+				      DLM_HOOK_GUARD_CALLER);
 
 		if (got_at && got_fd)
 			droid_lkm_misc_report("userns chown map", "ready",
@@ -1165,7 +1164,7 @@ int droid_lkm_userns_hooks_init(void)
 					   "__arm64_sys_chroot",
 					   "droid_lkm_userns_chroot_wrap",
 					   (void **)&droid_lkm_userns_chroot_orig,
-					   DS_HOOK_GUARD_CALLER)) {
+					   DLM_HOOK_GUARD_CALLER)) {
 		droid_lkm_misc_report("userns chroot", "ready",
 				      "guarded __arm64_sys_chroot (nnp+current_chrooted)");
 	} else {
@@ -1187,7 +1186,7 @@ int droid_lkm_userns_hooks_init(void)
 			&droid_lkm_userns_putcred_hook, putcred_sym,
 			"droid_lkm_userns_putcred_wrap",
 			(void **)&droid_lkm_userns_putcred_orig,
-			DS_HOOK_GUARD_CALLER);
+			DLM_HOOK_GUARD_CALLER);
 		if (ret)
 			goto out_chown;
 
@@ -1199,7 +1198,7 @@ int droid_lkm_userns_hooks_init(void)
 			&droid_lkm_userns_prepcred_hook, "prepare_creds",
 			"droid_lkm_userns_prepcred_wrap",
 			(void **)&droid_lkm_userns_prepcred_orig,
-			DS_HOOK_GUARD_TASK);
+			DLM_HOOK_GUARD_TASK);
 		if (ret)
 			goto out_putcred;
 
@@ -1210,7 +1209,7 @@ int droid_lkm_userns_hooks_init(void)
 				"security_transfer_creds",
 				"droid_lkm_userns_transfer_wrap",
 				(void **)&droid_lkm_userns_transfer_orig,
-				DS_HOOK_GUARD_CALLER);
+				DLM_HOOK_GUARD_CALLER);
 		}
 		droid_lkm_misc_report("userns cred lsm", "fallback",
 				      "ds_hook cred accounting");
@@ -1220,7 +1219,7 @@ int droid_lkm_userns_hooks_init(void)
 	ret = droid_lkm_userns_hook_install(
 		&droid_lkm_userns_creds_hook, "copy_creds",
 		"droid_lkm_userns_creds_wrap",
-		(void **)&droid_lkm_userns_creds_orig, DS_HOOK_GUARD_CALLER);
+		(void **)&droid_lkm_userns_creds_orig, DLM_HOOK_GUARD_CALLER);
 	if (ret)
 		goto out_acct;
 
@@ -1228,7 +1227,7 @@ int droid_lkm_userns_hooks_init(void)
 	ret = droid_lkm_userns_hook_install(
 		&droid_lkm_userns_unshare_hook, "ksys_unshare",
 		"droid_lkm_userns_unshare_wrap",
-		(void **)&droid_lkm_userns_unshare_orig, DS_HOOK_GUARD_TASK);
+		(void **)&droid_lkm_userns_unshare_orig, DLM_HOOK_GUARD_TASK);
 	if (ret)
 		goto out_creds;
 

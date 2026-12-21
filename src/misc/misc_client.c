@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 dere3046
+ *
+ * Consumer side of the droid_lkm_misc service API for standalone optional
+ * modules (droid_lkm_xt, droid_lkm_devtmpfs, droid_lkm_userns).
+ *
+ * Links ONLY KallRecon (no HooKern, Type_info, KernCall, or ds_compat.o):
+ * resolves droid_lkm_misc_api_acquire() at init and indirectly dispatches
+ * all khook/ti/rodata/report operations through the returned service table.
+ */
+
+#include <linux/err.h>
+#include <linux/errno.h>
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/moduleparam.h>
+#include <linux/printk.h>
+
+#include "core.h"
+#include "hint.h"
+#include "misc.h"
+#include "misc_api.h"
+#include "misc_svc.h"
+
+#define DLM_CLIENT_NONGKI_SCAN_BACK	(8UL * 1024 * 1024)
+#define DLM_CLIENT_NONGKI_SCAN_FWD	(8UL * 1024 * 1024)
+
+bool droid_lkm_misc_verbose;
+const char *droid_lkm_misc_log_tag = "droid_lkm_misc";
+
+module_param_named(verbose, droid_lkm_misc_verbose, bool, 0444);
+MODULE_PARM_DESC(verbose, "log symbol probes and every registered item");
+
+static const struct droid_lkm_misc_api *dlm_api;
+
+typedef const struct droid_lkm_misc_api *(*dlm_api_acquire_fn)(
+	u32 api_ver, struct module *owner, u32 feat_mask);
+
+static __nocfi noinline unsigned long dlm_client_lookup_api(void)
+{
+	unsigned long addr;
+
+	if (!kallrecon_klp)
+		return 0;
+
+	addr = kallrecon_klp("droid_lkm_misc:droid_lkm_misc_api_acquire");
+	if (!addr)
+		addr = kallrecon_klp("droid_lkm_misc_api_acquire");
+	return addr;
+}
+
+static __nocfi noinline const struct droid_lkm_misc_api *
+dlm_client_call_acquire(dlm_api_acquire_fn fn, u32 api_ver,
+			struct module *owner, u32 feat_mask)
+{
+	return fn(api_ver, owner, feat_mask);
+}
+
+static __nocfi noinline void
+dlm_client_call_release(const struct droid_lkm_misc_api *api,
+			struct module *owner)
+{
+	if (api && api->release)
+		api->release(owner);
+}
+
+static __nocfi noinline bool
+dlm_client_call_verbose(const struct droid_lkm_misc_api *api)
+{
+	return api && api->verbose ? api->verbose() : false;
+}
+
+int dlm_client_init(const char *mod_name, u32 feat_mask)
+{
+	const struct droid_lkm_misc_api *api;
+	unsigned long addr;
+
+	if (mod_name)
+		droid_lkm_misc_log_tag = mod_name;
+
+	find_kallsyms_base();
+	if (!klnum_val || !kallrecon_klp) {
+		enum kallrecon_fail reason = kallrecon_fail_reason();
+
+		if (reason == KALLRECON_NO_OFFSETS ||
+		    (reason == KALLRECON_OK && !kloffs_addr && kltable_addr)) {
+			struct kallrecon_hint hint = {
+				.scan_back = DLM_CLIENT_NONGKI_SCAN_BACK,
+				.scan_fwd = DLM_CLIENT_NONGKI_SCAN_FWD,
+			};
+
+			droid_lkm_misc_warn("kallsyms default scan failed (reason=%d), widening scan window to 8MiB\n",
+					    reason);
+			kallrecon_supply(&hint);
+			kallrecon_retry();
+		}
+	}
+	if (!klnum_val || !kallrecon_klp) {
+		droid_lkm_misc_err("kallsyms recovery failed\n");
+		return -ENODATA;
+	}
+
+	addr = dlm_client_lookup_api();
+	if (!addr) {
+		droid_lkm_misc_err("droid_lkm_misc_api_acquire not found (load droid_lkm_misc.ko first)\n");
+		return -ENOENT;
+	}
+
+	api = dlm_client_call_acquire((dlm_api_acquire_fn)addr,
+				      DROID_LKM_MISC_API_VER,
+				      THIS_MODULE, feat_mask);
+	if (IS_ERR_OR_NULL(api)) {
+		int err = IS_ERR(api) ? PTR_ERR(api) : -EAGAIN;
+
+		if (err == -EEXIST)
+			droid_lkm_misc_err("feature already built into droid_lkm_misc.ko\n");
+		else if (err == -EBUSY)
+			droid_lkm_misc_err("feature already claimed by another module\n");
+		else
+			droid_lkm_misc_err("failed to acquire droid_lkm_misc service API: %d\n",
+					   err);
+		return err;
+	}
+
+	if (api->magic != DROID_LKM_MISC_API_MAGIC ||
+	    api->version != DROID_LKM_MISC_API_VER ||
+	    api->size < sizeof(*api) ||
+	    !api->release || !api->sym ||
+	    !api->hook_install_guard || !api->hook_install_slot_guard ||
+	    !api->hook_remove || !api->hook_orig_fallback ||
+	    !api->hook_leave || !api->hook_route_name ||
+	    !api->va_to_pa || !api->va_writable ||
+	    !api->rodata_map || !api->rodata_unmap || !api->write_ptr ||
+	    !api->ti_layout_init || !api->ti_layout_report ||
+	    !api->ti_layout_verified || !api->ti_btf_available ||
+	    !api->ti_struct_size || !api->ti_member_offset ||
+	    !api->report || !api->report_live || !api->report_count ||
+	    !api->userns_native_source) {
+		droid_lkm_misc_err("incompatible droid_lkm_misc service API (magic=0x%x ver=%u size=%u)\n",
+				   api->magic, api->version, api->size);
+		dlm_client_call_release(api, THIS_MODULE);
+		return -EINVAL;
+	}
+
+	dlm_api = api;
+	if (dlm_client_call_verbose(api))
+		droid_lkm_misc_verbose = true;
+
+	return 0;
+}
+
+void dlm_client_exit(void)
+{
+	const struct droid_lkm_misc_api *api = dlm_api;
+
+	dlm_api = NULL;
+	dlm_client_call_release(api, THIS_MODULE);
+}
+
+__nocfi noinline unsigned long dlm_sym(const char *name)
+{
+	if (!dlm_api)
+		return 0;
+	return dlm_api->sym(name);
+}
+
+__nocfi noinline int dlm_hook_install_guard(struct dlm_hook *h, const char *sym,
+					    const char *wrap,
+					    enum dlm_hook_guard guard,
+					    void **orig)
+{
+	if (!dlm_api)
+		return -ENODEV;
+	return dlm_api->hook_install_guard(h, THIS_MODULE, sym, wrap, guard,
+					   orig);
+}
+
+__nocfi noinline int dlm_hook_install_slot_guard(struct dlm_hook *h,
+						 void **slot, const void *repl,
+						 const char *sym,
+						 const char *wrap,
+						 enum dlm_hook_guard guard,
+						 void **orig)
+{
+	if (!dlm_api)
+		return -ENODEV;
+	return dlm_api->hook_install_slot_guard(h, THIS_MODULE, slot, repl, sym,
+						wrap, guard, orig);
+}
+
+__nocfi noinline int dlm_hook_remove(struct dlm_hook *h)
+{
+	if (!dlm_api)
+		return -ENODEV;
+	return dlm_api->hook_remove(h);
+}
+
+__nocfi noinline unsigned long dlm_hook_orig_fallback(const struct dlm_hook *h)
+{
+	if (!dlm_api)
+		return 0;
+	return dlm_api->hook_orig_fallback(h);
+}
+
+__nocfi noinline void dlm_hook_leave_slow(struct dlm_hook *h)
+{
+	if (dlm_api)
+		dlm_api->hook_leave(h);
+}
+
+__nocfi noinline const char *dlm_hook_route_name(enum dlm_hook_route route)
+{
+	if (!dlm_api)
+		return "?";
+	return dlm_api->hook_route_name(route);
+}
+
+__nocfi noinline unsigned long dlm_va_to_pa(unsigned long va)
+{
+	if (!dlm_api)
+		return 0;
+	return dlm_api->va_to_pa(va);
+}
+
+__nocfi noinline bool dlm_va_writable(unsigned long va)
+{
+	if (!dlm_api)
+		return false;
+	return dlm_api->va_writable(va);
+}
+
+__nocfi noinline int dlm_rodata_map(void *dst, size_t len,
+				    struct ds_compat_rodata_map *m)
+{
+	if (!dlm_api)
+		return -ENODEV;
+	return dlm_api->rodata_map(dst, len, m);
+}
+
+__nocfi noinline void dlm_rodata_unmap(struct ds_compat_rodata_map *m)
+{
+	if (dlm_api)
+		dlm_api->rodata_unmap(m);
+}
+
+__nocfi noinline int dlm_write_ptr(void *dst, unsigned long val)
+{
+	if (!dlm_api)
+		return -ENODEV;
+	return dlm_api->write_ptr(dst, val);
+}
+
+__nocfi noinline bool dlm_ti_layout_init(struct ds_compat_layout *l)
+{
+	if (!dlm_api)
+		return false;
+	return dlm_api->ti_layout_init(l);
+}
+
+__nocfi noinline void dlm_ti_layout_report(struct ds_compat_layout *l)
+{
+	if (dlm_api)
+		dlm_api->ti_layout_report(l);
+}
+
+__nocfi noinline bool dlm_ti_layout_verified(u8 state)
+{
+	if (!dlm_api)
+		return false;
+	return dlm_api->ti_layout_verified(state);
+}
+
+__nocfi noinline bool dlm_ti_btf_available(void)
+{
+	if (!dlm_api)
+		return false;
+	return dlm_api->ti_btf_available();
+}
+
+__nocfi noinline int dlm_ti_struct_size(const char *type_name, u32 *size_out)
+{
+	if (!dlm_api)
+		return -ENODEV;
+	return dlm_api->ti_struct_size(type_name, size_out);
+}
+
+__nocfi noinline int dlm_ti_member_offset(const char *type_name,
+					  const char *member_name,
+					  u32 *off_out, u32 *size_out)
+{
+	if (!dlm_api)
+		return -ENODEV;
+	return dlm_api->ti_member_offset(type_name, member_name, off_out,
+					 size_out);
+}
+
+__nocfi noinline void dlm_report(const char *name, const char *state,
+				 const char *detail)
+{
+	if (dlm_api)
+		dlm_api->report(THIS_MODULE, name, state, detail);
+}
+
+__nocfi noinline void dlm_report_live(const char *name, const char *state,
+				      void (*live)(char *buf, size_t size))
+{
+	if (dlm_api)
+		dlm_api->report_live(THIS_MODULE, name, state, live);
+}
+
+__nocfi noinline unsigned int dlm_report_count(const char *state)
+{
+	if (!dlm_api)
+		return 0;
+	return dlm_api->report_count(state);
+}
+
+__nocfi noinline const char *dlm_userns_native_source(void)
+{
+	if (!dlm_api)
+		return NULL;
+	return dlm_api->userns_native_source();
+}

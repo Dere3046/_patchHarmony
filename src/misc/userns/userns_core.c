@@ -23,7 +23,6 @@
 #include "misc_proc.h"
 #include "userns.h"
 #include "ds_proc.h"
-#include "ds_userns.h"
 
 #define DROID_LKM_USERNS_MAX 1024
 
@@ -278,7 +277,7 @@ out_quota:
  * the count is read on every status read: a snapshot taken at init would report whatever was
  * alive during the load and never move again, which is the opposite of what the line is for
  */
-static void droid_lkm_userns_objects_detail(char *buf, size_t size)
+static DROID_LKM_ENTRY void droid_lkm_userns_objects_detail(char *buf, size_t size)
 {
 	scnprintf(buf, size, "%u live of %u", droid_lkm_userns_live(),
 		  DROID_LKM_USERNS_MAX);
@@ -332,7 +331,7 @@ bool droid_lkm_userns_is_resident(void)
 
 int droid_lkm_userns_init(void)
 {
-	const char *source = ds_compat_userns_source();
+	const char *source = dlm_userns_native_source();
 	int ret;
 
 	if (source) {
@@ -340,6 +339,25 @@ int droid_lkm_userns_init(void)
 				    source);
 		droid_lkm_misc_report("userns", "unsupported",
 				      "running kernel has CONFIG_USER_NS");
+		return -EOPNOTSUPP;
+	}
+
+	droid_lkm_misc_ksym_probe();
+
+	ret = droid_lkm_misc_ksym_init();
+	if (ret) {
+		droid_lkm_misc_err("thunk table incomplete: %d\n", ret);
+		droid_lkm_misc_report("userns", "unsupported",
+				      "thunk table incomplete");
+		return ret;
+	}
+
+	/* an offset this build cannot vouch for is not dereferenced: userns stays off */
+	droid_lkm_misc_layout_init();
+	droid_lkm_misc_layout_report();
+	if (!droid_lkm_misc_layout_trusted()) {
+		droid_lkm_misc_report("userns", "off",
+				      "kernel layout not verified");
 		return -EOPNOTSUPP;
 	}
 

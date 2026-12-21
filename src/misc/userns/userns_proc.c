@@ -54,7 +54,6 @@
 #include "misc_ksym.h"
 #include "misc_proc.h"
 #include "userns.h"
-#include "ds_hook.h"
 
 static DEFINE_MUTEX(droid_lkm_userns_proc_mutex);
 
@@ -82,8 +81,8 @@ static void (*droid_lkm_userns_proc_set_d_op)(struct dentry *dentry,
 static const struct dentry_operations *droid_lkm_userns_proc_dentry_ops;
 static struct dentry_operations droid_lkm_userns_proc_dops;
 
-static struct ds_hook droid_lkm_userns_proc_tgid_hook;
-static struct ds_hook droid_lkm_userns_proc_tid_hook;
+static struct dlm_hook droid_lkm_userns_proc_tgid_hook;
+static struct dlm_hook droid_lkm_userns_proc_tid_hook;
 static struct dentry *(*droid_lkm_userns_proc_tgid_orig)(struct inode *dir,
 		struct dentry *dentry, unsigned int flags);
 static struct dentry *(*droid_lkm_userns_proc_tid_orig)(struct inode *dir,
@@ -536,12 +535,18 @@ out:
 	return ret;
 }
 
+static loff_t droid_lkm_userns_proc_llseek(struct file *file, loff_t offset,
+					   int whence)
+{
+	return droid_lkm_misc_proc_llseek_impl(file, offset, whence);
+}
+
 static const struct file_operations droid_lkm_userns_uid_map_fops = {
 	.open		= droid_lkm_userns_proc_open,
 	.release	= droid_lkm_userns_proc_release,
 	.read		= droid_lkm_userns_uid_map_read,
 	.write		= droid_lkm_userns_uid_map_write,
-	.llseek		= droid_lkm_misc_proc_llseek,
+	.llseek		= droid_lkm_userns_proc_llseek,
 	.owner		= THIS_MODULE,
 };
 
@@ -550,7 +555,7 @@ static const struct file_operations droid_lkm_userns_gid_map_fops = {
 	.release	= droid_lkm_userns_proc_release,
 	.read		= droid_lkm_userns_gid_map_read,
 	.write		= droid_lkm_userns_gid_map_write,
-	.llseek		= droid_lkm_misc_proc_llseek,
+	.llseek		= droid_lkm_userns_proc_llseek,
 	.owner		= THIS_MODULE,
 };
 
@@ -559,7 +564,7 @@ static const struct file_operations droid_lkm_userns_setgroups_fops = {
 	.release	= droid_lkm_userns_proc_release,
 	.read		= droid_lkm_userns_setgroups_read,
 	.write		= droid_lkm_userns_setgroups_write,
-	.llseek		= droid_lkm_misc_proc_llseek,
+	.llseek		= droid_lkm_userns_proc_llseek,
 	.owner		= THIS_MODULE,
 };
 
@@ -659,7 +664,7 @@ droid_lkm_userns_proc_instantiate(struct dentry *dentry,
 __nocfi noinline static struct dentry *
 droid_lkm_userns_proc_lookup(struct inode *dir, struct dentry *dentry,
 			     unsigned int flags,
-			     struct ds_hook *hook,
+			     struct dlm_hook *hook,
 			     struct dentry *(*orig)(struct inode *,
 						    struct dentry *,
 						    unsigned int))
@@ -672,7 +677,7 @@ droid_lkm_userns_proc_lookup(struct inode *dir, struct dentry *dentry,
 	unsigned int i;
 
 	res = orig(dir, dentry, flags);
-	ds_hook_leave(hook);
+	dlm_hook_leave(hook);
 	/* a NULL return is a successful alias, only ENOENT means "no entry" */
 	if (!IS_ERR(res) || PTR_ERR(res) != -ENOENT)
 		return res;
@@ -717,12 +722,12 @@ DROID_LKM_ENTRY __nocfi noinline struct dentry *
 droid_lkm_userns_proc_tgid_lookup(struct inode *dir, struct dentry *dentry,
 				  unsigned int flags)
 {
-	typeof(droid_lkm_userns_proc_tgid_orig) orig = ds_hook_call_orig(
+	typeof(droid_lkm_userns_proc_tgid_orig) orig = dlm_hook_call_orig(
 		&droid_lkm_userns_proc_tgid_hook,
 		droid_lkm_userns_proc_tgid_orig);
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_proc_tgid_hook);
+		dlm_hook_leave(&droid_lkm_userns_proc_tgid_hook);
 		return ERR_PTR(-ENOENT);
 	}
 
@@ -735,12 +740,12 @@ DROID_LKM_ENTRY __nocfi noinline struct dentry *
 droid_lkm_userns_proc_tid_lookup(struct inode *dir, struct dentry *dentry,
 				 unsigned int flags)
 {
-	typeof(droid_lkm_userns_proc_tid_orig) orig = ds_hook_call_orig(
+	typeof(droid_lkm_userns_proc_tid_orig) orig = dlm_hook_call_orig(
 		&droid_lkm_userns_proc_tid_hook,
 		droid_lkm_userns_proc_tid_orig);
 
 	if (!orig) {
-		ds_hook_leave(&droid_lkm_userns_proc_tid_hook);
+		dlm_hook_leave(&droid_lkm_userns_proc_tid_hook);
 		return ERR_PTR(-ENOENT);
 	}
 
@@ -812,20 +817,20 @@ int droid_lkm_userns_proc_init(void)
 	 * if the table symbol is absent or slot verification/write refuses.
 	 */
 	if (tgid_iops) {
-		ret = ds_hook_install_slot_guard(
+		ret = dlm_hook_install_slot_guard(
 			&droid_lkm_userns_proc_tgid_hook,
 			(void **)&tgid_iops->lookup,
 			droid_lkm_userns_proc_tgid_lookup,
 			"proc_tgid_base_lookup",
 			"droid_lkm_userns_proc_tgid_lookup",
-			DS_HOOK_GUARD_CALLER,
+			DLM_HOOK_GUARD_CALLER,
 			(void **)&droid_lkm_userns_proc_tgid_orig);
 	} else {
-		ret = ds_hook_install_guard(
+		ret = dlm_hook_install_guard(
 			&droid_lkm_userns_proc_tgid_hook,
 			"proc_tgid_base_lookup",
 			"droid_lkm_userns_proc_tgid_lookup",
-			DS_HOOK_GUARD_CALLER,
+			DLM_HOOK_GUARD_CALLER,
 			(void **)&droid_lkm_userns_proc_tgid_orig);
 	}
 	if (ret) {
@@ -834,32 +839,32 @@ int droid_lkm_userns_proc_init(void)
 	}
 
 	if (tid_iops) {
-		ret = ds_hook_install_slot_guard(
+		ret = dlm_hook_install_slot_guard(
 			&droid_lkm_userns_proc_tid_hook,
 			(void **)&tid_iops->lookup,
 			droid_lkm_userns_proc_tid_lookup,
 			"proc_tid_base_lookup",
 			"droid_lkm_userns_proc_tid_lookup",
-			DS_HOOK_GUARD_CALLER,
+			DLM_HOOK_GUARD_CALLER,
 			(void **)&droid_lkm_userns_proc_tid_orig);
 	} else {
-		ret = ds_hook_install_guard(
+		ret = dlm_hook_install_guard(
 			&droid_lkm_userns_proc_tid_hook,
 			"proc_tid_base_lookup",
 			"droid_lkm_userns_proc_tid_lookup",
-			DS_HOOK_GUARD_CALLER,
+			DLM_HOOK_GUARD_CALLER,
 			(void **)&droid_lkm_userns_proc_tid_orig);
 	}
 	if (ret) {
 		droid_lkm_misc_warn("hook proc_tid_base_lookup failed: %d\n", ret);
-		if (!ds_hook_remove(&droid_lkm_userns_proc_tgid_hook))
+		if (!dlm_hook_remove(&droid_lkm_userns_proc_tgid_hook))
 			WRITE_ONCE(droid_lkm_userns_proc_tgid_orig, NULL);
 		return ret;
 	}
 
 	droid_lkm_misc_info("id map files ready (tgid=%s tid=%s)\n",
-			    ds_hook_route_name(droid_lkm_userns_proc_tgid_hook.route),
-			    ds_hook_route_name(droid_lkm_userns_proc_tid_hook.route));
+			    dlm_hook_route_name(droid_lkm_userns_proc_tgid_hook.route),
+			    dlm_hook_route_name(droid_lkm_userns_proc_tid_hook.route));
 	droid_lkm_misc_report("userns id map files", "ready",
 			      "uid_map gid_map setgroups under /proc/<pid>");
 
@@ -874,9 +879,9 @@ int droid_lkm_userns_proc_init(void)
 void droid_lkm_userns_proc_exit(void)
 {
 	if (droid_lkm_userns_proc_tid_hook.live &&
-	    !ds_hook_remove(&droid_lkm_userns_proc_tid_hook))
+	    !dlm_hook_remove(&droid_lkm_userns_proc_tid_hook))
 		WRITE_ONCE(droid_lkm_userns_proc_tid_orig, NULL);
 	if (droid_lkm_userns_proc_tgid_hook.live &&
-	    !ds_hook_remove(&droid_lkm_userns_proc_tgid_hook))
+	    !dlm_hook_remove(&droid_lkm_userns_proc_tgid_hook))
 		WRITE_ONCE(droid_lkm_userns_proc_tgid_orig, NULL);
 }

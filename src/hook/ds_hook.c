@@ -159,6 +159,21 @@ static u32 ds_hook_to_hk_flags(u32 flags)
 	return out;
 }
 
+static DROID_LKM_ENTRY int ds_hook_owner_kp_pre(struct kprobe *p,
+						struct pt_regs *regs)
+{
+	struct hk_hook *hk = container_of(p, struct hk_hook, u.kp.kp.kp);
+	struct ds_hook *h = container_of(hk, struct ds_hook, hook);
+	struct module *owner = h->owner ? h->owner : THIS_MODULE;
+	unsigned long lr = hk_pac_strip(regs->regs[HK_REG_LR]);
+
+	if (within_module(lr, owner))
+		return 0;
+
+	hk_regs_redirect(regs, READ_ONCE(hk->repl));
+	return 1;
+}
+
 static int ds_hook_route_install(struct ds_hook *h, const char *sym,
 				 const char *wrap, enum ds_hook_route route,
 				 enum ds_hook_guard guard, u32 flags,
@@ -189,6 +204,14 @@ static int ds_hook_route_install(struct ds_hook *h, const char *sym,
 		cfg.flags = hk_flags | HK_HOOK_F_NO_FALLBACK |
 			    (guard == DS_HOOK_GUARD_CALLER ?
 			     HK_HOOK_F_CALLER_GUARD : HK_HOOK_F_TASK_GUARD);
+		/*
+		 * HooKern's built-in CALLER_GUARD checks within_module(LR, THIS_MODULE).
+		 * When a standalone consumer module hosts the wrapper, check LR against
+		 * that consumer's struct module instead so orig() calls do not re-enter.
+		 */
+		if (guard == DS_HOOK_GUARD_CALLER && h->owner &&
+		    h->owner != THIS_MODULE)
+			cfg.pre = ds_hook_owner_kp_pre;
 		// publish target before register_kprobe arms the breakpoint
 		ds_hook_publish_orig(h, orig, addr);
 	}
@@ -261,9 +284,10 @@ static int ds_hook_auto(struct ds_hook *h, const char *sym, const char *wrap,
 	return ret;
 }
 
-int ds_hook_install_guard_flags(struct ds_hook *h, const char *sym,
-				const char *wrap, enum ds_hook_guard guard,
-				u32 flags, void **orig)
+int ds_hook_install_guard_owner(struct ds_hook *h, struct module *owner,
+				const char *sym, const char *wrap,
+				enum ds_hook_guard guard, u32 flags,
+				void **orig)
 {
 	u32 eff = ds_hook_effective_flags(flags);
 	int ret;
@@ -279,6 +303,7 @@ int ds_hook_install_guard_flags(struct ds_hook *h, const char *sym,
 	}
 	memset(h, 0, sizeof(*h));
 	h->name = sym;
+	h->owner = owner ? owner : THIS_MODULE;
 
 	switch (ds_hook_mode) {
 	case DS_HOOK_KPROBE_ONLY:
@@ -302,6 +327,14 @@ int ds_hook_install_guard_flags(struct ds_hook *h, const char *sym,
 	ds_hook_info("hook %s on the %s route (entry 0x%016lx orig 0x%016lx)\n",
 		     sym, ds_hook_route_name(h->route), h->addr, h->orig);
 	return 0;
+}
+
+int ds_hook_install_guard_flags(struct ds_hook *h, const char *sym,
+				const char *wrap, enum ds_hook_guard guard,
+				u32 flags, void **orig)
+{
+	return ds_hook_install_guard_owner(h, THIS_MODULE, sym, wrap, guard,
+					   flags, orig);
 }
 
 int ds_hook_install_guard(struct ds_hook *h, const char *sym, const char *wrap,
@@ -406,10 +439,12 @@ static bool ds_hook_slot_expected(const char *sym, unsigned long expected,
 	return false;
 }
 
-int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
-			       const char *sym, const char *wrap,
-			       enum ds_hook_guard guard, void **orig)
+int ds_hook_install_slot_guard_owner(struct ds_hook *h, struct module *owner,
+				     void **slot, const void *repl,
+				     const char *sym, const char *wrap,
+				     enum ds_hook_guard guard, void **orig)
 {
+	struct module *eff_owner = owner ? owner : THIS_MODULE;
 	unsigned long val = (unsigned long)repl;
 	unsigned long old, expected, field;
 	int ret;
@@ -426,10 +461,12 @@ int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
 
 	expected = hk_resolve(sym);
 	if (ds_hook_mode == DS_HOOK_KPROBE_ONLY && expected) {
-		return ds_hook_install_guard(h, sym, wrap, guard, orig);
+		return ds_hook_install_guard_owner(h, eff_owner, sym, wrap,
+						   guard, 0, orig);
 	}
 	if (!slot || !repl) {
-		return ds_hook_install_guard(h, sym, wrap, guard, orig);
+		return ds_hook_install_guard_owner(h, eff_owner, sym, wrap,
+						   guard, 0, orig);
 	}
 
 	/* the old value has to be read before the write replaces it */
@@ -437,10 +474,12 @@ int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
 	if (!ds_hook_slot_expected(sym, expected, old)) {
 		ds_hook_warn("hook %s: slot holds 0x%016lx, expected 0x%016lx, trying the entry routes\n",
 			     sym, old, expected);
-		return ds_hook_install_guard(h, sym, wrap, guard, orig);
+		return ds_hook_install_guard_owner(h, eff_owner, sym, wrap,
+						   guard, 0, orig);
 	}
 	memset(h, 0, sizeof(*h));
 	h->name = sym;
+	h->owner = eff_owner;
 	h->slot = slot;
 	h->addr = (unsigned long)slot;
 	h->route = DS_HOOK_SLOT;
@@ -468,7 +507,16 @@ int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
 
 	ds_hook_publish_orig(h, orig, 0);
 	memset(h, 0, sizeof(*h));
-	return ds_hook_install_guard(h, sym, wrap, guard, orig);
+	return ds_hook_install_guard_owner(h, eff_owner, sym, wrap, guard, 0,
+					   orig);
+}
+
+int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
+			       const char *sym, const char *wrap,
+			       enum ds_hook_guard guard, void **orig)
+{
+	return ds_hook_install_slot_guard_owner(h, THIS_MODULE, slot, repl, sym,
+						wrap, guard, orig);
 }
 
 int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,

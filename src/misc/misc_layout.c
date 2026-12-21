@@ -164,7 +164,7 @@ void droid_lkm_misc_layout_init(void)
 	unsigned int i;
 
 	droid_lkm_misc_layout_trusted_flag = false;
-	ds_compat_layout_init(&droid_lkm_misc_layout);
+	dlm_ti_layout_init(&droid_lkm_misc_layout);
 
 	droid_lkm_misc_task_cred_off =
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_TASK_CRED].live;
@@ -207,47 +207,47 @@ void droid_lkm_misc_layout_init(void)
 			droid_lkm_misc_fs_users_ok ? fu->live : 0;
 	}
 
-	droid_lkm_misc_mntns_ns_ok = ds_compat_layout_verified(
+	droid_lkm_misc_mntns_ns_ok = dlm_ti_layout_verified(
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_MNTNS_NS].state);
 	droid_lkm_misc_mntns_ns_off = droid_lkm_misc_mntns_ns_ok ?
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_MNTNS_NS].live : 0;
 
-	droid_lkm_misc_mntns_user_ns_ok = ds_compat_layout_verified(
+	droid_lkm_misc_mntns_user_ns_ok = dlm_ti_layout_verified(
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_MNTNS_USER_NS].state);
 	droid_lkm_misc_mntns_user_ns_off = droid_lkm_misc_mntns_user_ns_ok ?
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_MNTNS_USER_NS].live : 0;
 
 	droid_lkm_misc_utsns_user_ns_ok =
-		ds_compat_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_UTSNS_NS].state) &&
-		ds_compat_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_UTSNS_USER_NS].state);
+		dlm_ti_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_UTSNS_NS].state) &&
+		dlm_ti_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_UTSNS_USER_NS].state);
 	droid_lkm_misc_utsns_ns_off = droid_lkm_misc_utsns_user_ns_ok ?
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_UTSNS_NS].live : 0;
 	droid_lkm_misc_utsns_user_ns_off = droid_lkm_misc_utsns_user_ns_ok ?
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_UTSNS_USER_NS].live : 0;
 
-	droid_lkm_misc_netns_user_ns_ok = ds_compat_layout_verified(
+	droid_lkm_misc_netns_user_ns_ok = dlm_ti_layout_verified(
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_NETNS_USER_NS].state);
 	droid_lkm_misc_netns_user_ns_off = droid_lkm_misc_netns_user_ns_ok ?
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_NETNS_USER_NS].live : 0;
 
 	droid_lkm_misc_cgroupns_user_ns_ok =
-		ds_compat_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_CGROUPNS_NS].state) &&
-		ds_compat_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_CGROUPNS_USER_NS].state);
+		dlm_ti_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_CGROUPNS_NS].state) &&
+		dlm_ti_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_CGROUPNS_USER_NS].state);
 	droid_lkm_misc_cgroupns_ns_off = droid_lkm_misc_cgroupns_user_ns_ok ?
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_CGROUPNS_NS].live : 0;
 	droid_lkm_misc_cgroupns_user_ns_off = droid_lkm_misc_cgroupns_user_ns_ok ?
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_CGROUPNS_USER_NS].live : 0;
 
 	droid_lkm_misc_timens_user_ns_ok =
-		ds_compat_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_TIMENS_NS].state) &&
-		ds_compat_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_TIMENS_USER_NS].state);
+		dlm_ti_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_TIMENS_NS].state) &&
+		dlm_ti_layout_verified(droid_lkm_misc_fields[DROID_LKM_MISC_F_TIMENS_USER_NS].state);
 	droid_lkm_misc_timens_ns_off = droid_lkm_misc_timens_user_ns_ok ?
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_TIMENS_NS].live : 0;
 	droid_lkm_misc_timens_user_ns_off = droid_lkm_misc_timens_user_ns_ok ?
 		droid_lkm_misc_fields[DROID_LKM_MISC_F_TIMENS_USER_NS].live : 0;
 
 	for (i = 0; i < ARRAY_SIZE(droid_lkm_misc_required); i++) {
-		if (!ds_compat_layout_verified(
+		if (!dlm_ti_layout_verified(
 			    droid_lkm_misc_fields[droid_lkm_misc_required[i]].state)) {
 			droid_lkm_misc_warn("layout: %s.%s is not verified, namespace features stay off\n",
 					    droid_lkm_misc_fields[droid_lkm_misc_required[i]].type,
@@ -261,10 +261,10 @@ void droid_lkm_misc_layout_init(void)
 
 void droid_lkm_misc_layout_exit(void)
 {
-	ds_compat_layout_exit();
+	/* Type_info lifecycle is owned by droid_lkm_misc. */
 }
 
 void droid_lkm_misc_layout_report(void)
 {
-	ds_compat_layout_report(&droid_lkm_misc_layout);
+	dlm_ti_layout_report(&droid_lkm_misc_layout);
 }

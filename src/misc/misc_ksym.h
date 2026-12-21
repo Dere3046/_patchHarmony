@@ -14,18 +14,8 @@
 #include <linux/proc_ns.h>
 #include <linux/nsproxy.h>
 #include <linux/mutex.h>
-#include <linux/rwsem.h>
-#include <linux/netfilter/x_tables.h>
-#include <linux/netfilter_ipv6.h>
 #include <net/net_namespace.h>
-#include <net/route.h>
-#include <net/ipv6.h>
 
-struct net;
-struct net_device;
-struct dst_entry;
-struct flowi;
-struct in6_addr;
 struct cred;
 struct key;
 struct mnt_idmap;
@@ -45,14 +35,6 @@ struct task_struct;
  * declaration for are written out
  */
 struct droid_lkm_misc_ksym {
-	/* xt */
-	typeof(&xt_register_matches)	xt_register_matches;
-	typeof(&xt_unregister_matches)	xt_unregister_matches;
-	typeof(&inet_dev_addr_type)	inet_dev_addr_type;
-	typeof(&ipv6_chk_addr)		ipv6_chk_addr;
-	typeof(&__ipv6_addr_type)	__ipv6_addr_type;
-	typeof(&__nf_ip6_route)		__nf_ip6_route;
-
 	/* fake namespaces */
 	typeof(&proc_alloc_inum)		proc_alloc_inum;
 	typeof(&proc_free_inum)			proc_free_inum;
@@ -62,8 +44,7 @@ struct droid_lkm_misc_ksym {
 	typeof(&current_chrooted)		current_chrooted;
 	typeof(&register_pernet_subsys)		register_pernet_subsys;
 	typeof(&unregister_pernet_subsys)	unregister_pernet_subsys;
-	typeof(&down_write_killable)	down_write_killable;
-	typeof(&mutex_lock_killable)	mutex_lock_killable;
+	typeof(&mutex_lock_killable)		mutex_lock_killable;
 
 	/* the single capability decision function, resolved for the trace only */
 	int (*cap_capable)(const struct cred *cred, struct user_namespace *targ_ns,
@@ -89,7 +70,6 @@ struct droid_lkm_misc_ksym {
 
 extern struct droid_lkm_misc_ksym droid_lkm_misc_ks;
 
-int droid_lkm_misc_down_write_killable(struct rw_semaphore *sem);
 int droid_lkm_misc_mutex_lock_killable(struct mutex *lock);
 int droid_lkm_misc_ksym_init(void);
 void droid_lkm_misc_ksym_probe(void);

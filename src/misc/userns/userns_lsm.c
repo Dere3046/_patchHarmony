@@ -28,13 +28,10 @@
 #include <linux/string.h>
 #include <asm/barrier.h>
 
-#include "btf.h"
 #include "core.h"
 #include "ds_compat.h"
-#include "hk_patch.h"
 #include "misc.h"
 #include "misc_proc.h"
-#include "type_info.h"
 #include "userns.h"
 
 #define DROID_LKM_LSM_NODE_BUF_SZ	64
@@ -159,61 +156,51 @@ droid_lkm_userns_lsm_cred_transfer(struct cred *new, const struct cred *old)
 		droid_lkm_userns_put(new_u);
 }
 
-static int droid_lkm_lsm_member(u32 tid, const char *name, u32 expect_sz,
-				u32 *off_out)
+static int droid_lkm_lsm_member(const char *type_name, const char *name,
+				u32 expect_sz, u32 *off_out)
 {
-	u32 mtype = 0, bit_off = 0, bit_sz = 0, sz;
+	u32 off = 0, sz = 0;
+	int ret;
 
-	if (ti_member_info(ti_base(), tid, name, &mtype, &bit_off, &bit_sz))
-		return -ENOENT;
-	if (bit_sz || (bit_off & 7U))
-		return -EINVAL;
-	if (ti_follow(ti_base(), mtype, &mtype))
-		return -EINVAL;
-	sz = ti_type_size(ti_base(), mtype);
+	ret = dlm_ti_member_offset(type_name, name, &off, &sz);
+	if (ret)
+		return ret;
 	if (sz != expect_sz)
 		return -EINVAL;
-	*off_out = bit_off / 8U;
+	*off_out = off;
 	return 0;
 }
 
 static int droid_lkm_lsm_probe_btf(struct droid_lkm_lsm_layout *l)
 {
-	u32 heads_tid = 0, list_tid = 0;
-
-	if (!ti_ready() || !ti_btf_available())
-		return -EOPNOTSUPP;
-
-	if (ti_type_by_name(ti_base(), "security_hook_heads",
-			    BIT(BTF_KIND_STRUCT), &heads_tid))
-		return -EOPNOTSUPP;
-	if (ti_type_by_name(ti_base(), "security_hook_list",
-			    BIT(BTF_KIND_STRUCT), &list_tid))
+	if (!dlm_ti_btf_available())
 		return -EOPNOTSUPP;
 
 	memset(l, 0, sizeof(*l));
-	l->list_size = ti_type_size(ti_base(), list_tid);
+	if (dlm_ti_struct_size("security_hook_list", &l->list_size))
+		return -EOPNOTSUPP;
 	if (l->list_size < 32U || l->list_size > DROID_LKM_LSM_NODE_BUF_SZ)
 		return -ERANGE;
 
-	if (droid_lkm_lsm_member(heads_tid, "cred_prepare",
+	if (droid_lkm_lsm_member("security_hook_heads", "cred_prepare",
 				 sizeof(struct hlist_head),
 				 &l->head_off[DROID_LKM_LSM_PREPARE]) ||
-	    droid_lkm_lsm_member(heads_tid, "cred_free",
+	    droid_lkm_lsm_member("security_hook_heads", "cred_free",
 				 sizeof(struct hlist_head),
 				 &l->head_off[DROID_LKM_LSM_FREE]) ||
-	    droid_lkm_lsm_member(heads_tid, "cred_transfer",
+	    droid_lkm_lsm_member("security_hook_heads", "cred_transfer",
 				 sizeof(struct hlist_head),
 				 &l->head_off[DROID_LKM_LSM_TRANSFER]))
 		return -EOPNOTSUPP;
 
-	if (droid_lkm_lsm_member(list_tid, "list", sizeof(struct hlist_node),
-				 &l->m_list) ||
-	    droid_lkm_lsm_member(list_tid, "head", sizeof(void *),
-				 &l->m_head) ||
-	    droid_lkm_lsm_member(list_tid, "hook", sizeof(void *),
-				 &l->m_hook) ||
-	    droid_lkm_lsm_member(list_tid, "lsm", sizeof(void *), &l->m_lsm))
+	if (droid_lkm_lsm_member("security_hook_list", "list",
+				 sizeof(struct hlist_node), &l->m_list) ||
+	    droid_lkm_lsm_member("security_hook_list", "head",
+				 sizeof(void *), &l->m_head) ||
+	    droid_lkm_lsm_member("security_hook_list", "hook",
+				 sizeof(void *), &l->m_hook) ||
+	    droid_lkm_lsm_member("security_hook_list", "lsm",
+				 sizeof(void *), &l->m_lsm))
 		return -EOPNOTSUPP;
 
 	if (l->m_list + sizeof(struct hlist_node) > l->list_size ||
@@ -237,9 +224,7 @@ static int droid_lkm_lsm_map_ptr(struct ds_compat_rodata_map *maps, int *nmaps,
 	unsigned long pa, pfn;
 	int i, ret;
 
-	pa = hk_va_walk_pa(va);
-	if (!pa)
-		pa = hk_va_to_pa(va);
+	pa = dlm_va_to_pa(va);
 	if (!pa)
 		return -ENOENT;
 	pfn = pa >> PAGE_SHIFT;
@@ -252,7 +237,7 @@ static int droid_lkm_lsm_map_ptr(struct ds_compat_rodata_map *maps, int *nmaps,
 					(va & ~PAGE_MASK);
 			return 0;
 		}
-		if (hk_va_writable(va)) {
+		if (dlm_va_writable(va)) {
 			*writable_out = ptr;
 			return 0;
 		}
@@ -261,7 +246,7 @@ static int droid_lkm_lsm_map_ptr(struct ds_compat_rodata_map *maps, int *nmaps,
 	if (*nmaps >= DROID_LKM_LSM_MAX_MAPS)
 		return -ENOSPC;
 
-	ret = ds_compat_rodata_map(ptr, sizeof(void *), &maps[*nmaps]);
+	ret = dlm_rodata_map(ptr, sizeof(void *), &maps[*nmaps]);
 	if (ret)
 		return ret;
 	*writable_out = maps[*nmaps].writable;
@@ -403,7 +388,7 @@ int droid_lkm_userns_lsm_init(void)
 
 out_unmap:
 	for (i = 0; i < nmaps; i++)
-		ds_compat_rodata_unmap(&maps[i]);
+		dlm_rodata_unmap(&maps[i]);
 
 	if (ret) {
 		droid_lkm_misc_warn("userns lsm: splice failed (%d), falling back to hooks\n",

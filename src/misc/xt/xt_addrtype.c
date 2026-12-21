@@ -26,7 +26,19 @@
 #include <linux/netfilter/x_tables.h>
 
 #include "misc.h"
-#include "misc_ksym.h"
+
+struct droid_lkm_xt_ksym {
+	typeof(&xt_register_matches)	xt_register_matches;
+	typeof(&xt_unregister_matches)	xt_unregister_matches;
+	typeof(&inet_dev_addr_type)	inet_dev_addr_type;
+#if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
+	typeof(&ipv6_chk_addr)		ipv6_chk_addr;
+	typeof(&__ipv6_addr_type)	__ipv6_addr_type;
+	typeof(&__nf_ip6_route)		__nf_ip6_route;
+#endif
+};
+
+static struct droid_lkm_xt_ksym droid_lkm_xt_ks;
 
 #if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
 static __nocfi noinline u32 match_lookup_rt6(struct net *net, const struct net_device *dev,
@@ -43,12 +55,12 @@ static __nocfi noinline u32 match_lookup_rt6(struct net *net, const struct net_d
 		flow.flowi6_oif = dev->ifindex;
 
 	if (dev && (mask & XT_ADDRTYPE_LOCAL)) {
-		if (droid_lkm_misc_ks.ipv6_chk_addr(net, addr, dev, true))
+		if (droid_lkm_xt_ks.ipv6_chk_addr(net, addr, dev, true))
 			ret = XT_ADDRTYPE_LOCAL;
 	}
 
-	route_err = droid_lkm_misc_ks.__nf_ip6_route(net, (struct dst_entry **)&rt,
-						     flowi6_to_flowi(&flow), false);
+	route_err = droid_lkm_xt_ks.__nf_ip6_route(net, (struct dst_entry **)&rt,
+						   flowi6_to_flowi(&flow), false);
 	if (route_err)
 		return XT_ADDRTYPE_UNREACHABLE;
 
@@ -67,7 +79,7 @@ static __nocfi noinline u32 match_lookup_rt6(struct net *net, const struct net_d
 static __nocfi noinline bool match_type6(struct net *net, const struct net_device *dev,
 				const struct in6_addr *addr, u16 mask)
 {
-	int addr_type = droid_lkm_misc_ks.__ipv6_addr_type(addr) & 0xffff;
+	int addr_type = droid_lkm_xt_ks.__ipv6_addr_type(addr) & 0xffff;
 
 	if ((mask & XT_ADDRTYPE_MULTICAST) &&
 	    !(addr_type & IPV6_ADDR_MULTICAST))
@@ -103,7 +115,7 @@ addrtype_mt6(struct net *net, const struct net_device *dev,
 static __nocfi noinline bool match_type(struct net *net, const struct net_device *dev,
 			      __be32 addr, u_int16_t mask)
 {
-	return !!(mask & (1 << droid_lkm_misc_ks.inet_dev_addr_type(net, dev, addr)));
+	return !!(mask & (1 << droid_lkm_xt_ks.inet_dev_addr_type(net, dev, addr)));
 }
 
 static bool
@@ -216,12 +228,46 @@ static struct xt_match addrtype_mt_reg[] __read_mostly = {
 	}
 };
 
+static int droid_lkm_xt_addrtype_resolve(void)
+{
+	struct {
+		const char *name;
+		void **slot;
+	} syms[] = {
+		{ "xt_register_matches", (void **)&droid_lkm_xt_ks.xt_register_matches },
+		{ "xt_unregister_matches", (void **)&droid_lkm_xt_ks.xt_unregister_matches },
+		{ "inet_dev_addr_type", (void **)&droid_lkm_xt_ks.inet_dev_addr_type },
+#if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
+		{ "ipv6_chk_addr", (void **)&droid_lkm_xt_ks.ipv6_chk_addr },
+		{ "__ipv6_addr_type", (void **)&droid_lkm_xt_ks.__ipv6_addr_type },
+		{ "__nf_ip6_route", (void **)&droid_lkm_xt_ks.__nf_ip6_route },
+#endif
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(syms); i++) {
+		*syms[i].slot = (void *)droid_lkm_misc_sym(syms[i].name);
+		if (!*syms[i].slot) {
+			droid_lkm_misc_warn("xt addrtype: %s not found\n", syms[i].name);
+			return -ENOENT;
+		}
+	}
+
+	return 0;
+}
+
 __nocfi noinline int droid_lkm_misc_xt_addrtype_init(void)
 {
-	return droid_lkm_misc_ks.xt_register_matches(addrtype_mt_reg, ARRAY_SIZE(addrtype_mt_reg));
+	int ret = droid_lkm_xt_addrtype_resolve();
+
+	if (ret)
+		return ret;
+
+	return droid_lkm_xt_ks.xt_register_matches(addrtype_mt_reg, ARRAY_SIZE(addrtype_mt_reg));
 }
 
 __nocfi noinline void droid_lkm_misc_xt_addrtype_exit(void)
 {
-	droid_lkm_misc_ks.xt_unregister_matches(addrtype_mt_reg, ARRAY_SIZE(addrtype_mt_reg));
+	if (droid_lkm_xt_ks.xt_unregister_matches)
+		droid_lkm_xt_ks.xt_unregister_matches(addrtype_mt_reg, ARRAY_SIZE(addrtype_mt_reg));
 }
