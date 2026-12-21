@@ -108,7 +108,8 @@ for ko in "$@"; do
 			if (!expected_rels || nrels != expected_rels)
 				error("missing or incomplete relocation table")
 			for (idx in branches) {
-				if (idx == 0 || idx >= nsyms)
+				nidx = idx + 0
+				if (nidx == 0 || nidx >= nsyms)
 					error("invalid branch symbol index " idx)
 				else if (idx in obj)
 					error("branch to " obj[idx] " via " branches[idx])

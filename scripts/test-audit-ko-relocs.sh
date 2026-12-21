@@ -61,4 +61,27 @@ good | sed '$d' > "$tmp/report"
 reject 'incomplete .symtab'
 good | sed '/R_AARCH64/d' > "$tmp/report"
 reject 'incomplete relocation table'
+
+# Numeric index comparison across decimal digit boundaries (e.g. "9" vs 10 in gawk).
+{
+	cat <<'EOF'
+  Class: ELF64
+  Type: REL (Relocatable file)
+  Machine: AArch64
+Relocation section '.rela.text' at offset 0x80 contains 1 entry:
+0000000000000008  000000090000011b R_AARCH64_CALL26 0000000000000000 fn9 + 0
+Symbol table '.symtab' contains 10 entries:
+  0: 0000000000000000 0 NOTYPE LOCAL DEFAULT UND
+  1: 0000000000000000 0 FUNC LOCAL DEFAULT 1 fn1
+  2: 0000000000000000 0 FUNC LOCAL DEFAULT 1 fn2
+  3: 0000000000000000 0 FUNC LOCAL DEFAULT 1 fn3
+  4: 0000000000000000 0 FUNC LOCAL DEFAULT 1 fn4
+  5: 0000000000000000 0 FUNC LOCAL DEFAULT 1 fn5
+  6: 0000000000000000 0 FUNC LOCAL DEFAULT 1 fn6
+  7: 0000000000000000 0 FUNC LOCAL DEFAULT 1 fn7
+  8: 0000000000000000 0 FUNC LOCAL DEFAULT 1 fn8
+  9: 0000000000000000 0 FUNC GLOBAL DEFAULT UND fn9
+EOF
+} > "$tmp/report"
+"$audit" "$tmp/report"
 echo 'audit-ko-relocs: parser tests passed'
