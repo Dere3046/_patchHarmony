@@ -21,6 +21,7 @@ interface ParamsPageProps {
   effectiveMainDefs: Record<string, string>;
   previewText: string;
   unsaved: boolean;
+  pendingLoadMods: string[];
   onResetDefaults: () => void;
   onInstallOnce: () => void;
   onSaveConfig: () => void;
@@ -36,6 +37,7 @@ export function ParamsPage({
   effectiveMainDefs,
   previewText,
   unsaved,
+  pendingLoadMods,
   onResetDefaults,
   onInstallOnce,
   onSaveConfig
@@ -328,7 +330,7 @@ export function ParamsPage({
           </mdui-button>
           <mdui-button
             variant="tonal"
-            disabled={!canSubmit || snapshot.loaded || snapshot.meta.blocked || busy}
+            disabled={!canSubmit || pendingLoadMods.length === 0 || snapshot.meta.blocked || busy}
             onClick={onInstallOnce}
           >
             {dict.runTempBtn}

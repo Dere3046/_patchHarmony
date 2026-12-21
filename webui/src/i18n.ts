@@ -189,7 +189,8 @@ export const I18N = {
     autoDescBlocked: '已开启自启 当前被熔断暂停',
     autoDescNeedKmi: '请先在上方确认目标 KMI 版本再开启自启',
     manualLabel: '手动安装',
-    manualDescLoaded: '模块已加载 改参保存后下次生效',
+    manualDescLoaded: '已选模块均已加载 改参保存后下次生效',
+    manualDescPending: '主模块已加载 可长按补加载：',
     manualDescUnloaded: '按已保存配置加载',
     manualDescBlocked: '开机熔断生效中 需先解除熔断',
     manualDescNeedKmi: '请先确认目标 KMI 版本后安装',
@@ -299,7 +300,8 @@ export const I18N = {
       sysvipc: 'SysV 进程通信',
       mqueue: 'POSIX 消息队列',
       procNspid: '进程视图与状态',
-      vendor: '厂商兼容'
+      vendor: '厂商兼容',
+      misc: '容器扩展'
     },
     badges: {
       module: '模块接管',
@@ -376,7 +378,8 @@ export const I18N = {
     autoDescBlocked: 'Enabled but paused by boot guard',
     autoDescNeedKmi: 'Confirm target KMI version before enabling auto boot',
     manualLabel: 'Manual load',
-    manualDescLoaded: 'Already loaded save params for next load',
+    manualDescLoaded: 'Selected modules already loaded save params for next load',
+    manualDescPending: 'Main loaded hold to load remaining: ',
     manualDescUnloaded: 'Load using saved config',
     manualDescBlocked: 'Blocked clear boot guard before load',
     manualDescNeedKmi: 'Confirm target KMI version before load',
@@ -486,7 +489,8 @@ export const I18N = {
       sysvipc: 'SysV IPC',
       mqueue: 'POSIX mqueue',
       procNspid: 'Proc NS & NSpid',
-      vendor: 'Vendor compat'
+      vendor: 'Vendor compat',
+      misc: 'Container extensions'
     },
     badges: {
       module: 'module',

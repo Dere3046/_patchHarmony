@@ -22,6 +22,30 @@ export function miscOrderError(modules: string[]): MiscOrderIssue {
   return mainIdx > miscIdx ? 'main-after-misc' : null;
 }
 
+export function isModuleLoaded(snap: StatusSnapshot, mod: ModuleName): boolean {
+  if (mod === 'droid_lkm') return snap.loaded;
+  if (mod === 'droid_lkm_vendor') return snap.vendorLoaded;
+  return snap.miscLoaded;
+}
+
+export function unloadedSelectedModules(
+  snap: StatusSnapshot,
+  kmi: string,
+  modules: string[]
+): ModuleName[] {
+  const seen = new Set<ModuleName>();
+  const pending: ModuleName[] = [];
+  for (const raw of modules) {
+    if (!MODULES.includes(raw as ModuleName)) continue;
+    const mod = raw as ModuleName;
+    if (seen.has(mod)) continue;
+    seen.add(mod);
+    if (!hasKo(snap.kos, kmi, mod)) continue;
+    if (!isModuleLoaded(snap, mod)) pending.push(mod);
+  }
+  return pending;
+}
+
 export function fixMiscOrder(form: ConfigForm): ConfigForm {
   const issue = miscOrderError(form.modules);
   if (!issue) return form;

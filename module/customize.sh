@@ -86,8 +86,78 @@ detect_modules() {
     printf '%s\n' "$mods"
 }
 
+conf_get() {
+    sed -n "s/^$1=//p" "$2" 2>/dev/null | tr -d '\r' | tail -n 1
+}
+
 has_modules() {
-    [ -f "$1" ] && grep -q '^modules=[^[:space:]]' "$1" 2>/dev/null
+    [ -f "$1" ] && [ -n "$(conf_get modules "$1" | tr -d ' \t')" ]
+}
+
+append_module_to_conf() {
+    local mod=$1
+    local f=$2
+    local cur line n=0 last=0 tmp="$f.tmp"
+
+    cur=$(conf_get modules "$f" | sed 's/[[:space:]]*$//')
+    case " $cur " in *" $mod "*) return 0 ;; esac
+
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        case "$line" in
+            modules=*) last=$n ;;
+        esac
+    done < "$f"
+    [ "$last" -gt 0 ] || return 1
+
+    n=0
+    : > "$tmp" || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        if [ "$n" -eq "$last" ]; then
+            printf 'modules=%s %s\n' "$cur" "$mod" >> "$tmp"
+        else
+            printf '%s\n' "$line" >> "$tmp"
+        fi
+    done < "$f"
+    mv -f "$tmp" "$f" && chmod 0644 "$f"
+}
+
+seed_optional_modules() {
+    local mods=$1
+    local cfg=$2
+    local marker="$DATA/.seeded_mods"
+    local seeded="" m cur
+
+    [ -f "$marker" ] && seeded=$(tr -d '\r\n' < "$marker" 2>/dev/null)
+    cur=$(conf_get modules "$cfg")
+
+    for m in $mods; do
+        [ "$m" = "droid_lkm" ] && continue
+        case " $seeded " in *" $m "*) continue ;; esac
+        if [ "$m" = "droid_lkm_misc" ]; then
+            case " $cur " in
+                *" droid_lkm "*)
+                    case " $cur " in
+                        *" $m "*) ;;
+                        *)
+                            if append_module_to_conf "$m" "$cfg"; then
+                                cur="$cur $m"
+                                ui_print "- enabled $m in $cfg (upgrade migration)"
+                            else
+                                continue
+                            fi
+                            ;;
+                    esac
+                    ;;
+            esac
+        fi
+        seeded="${seeded:+$seeded }$m"
+    done
+
+    if [ -n "$seeded" ]; then
+        printf '%s\n' "$seeded" > "$marker" && chmod 0644 "$marker"
+    fi
 }
 
 normalize_pid_impl() {
@@ -124,6 +194,7 @@ seed_data() {
         cp -f "$MODPATH/config.conf" "$DATA/config.conf"
         chmod 0644 "$DATA/config.conf"
     fi
+    seed_optional_modules "$mods" "$DATA/config.conf"
     seed_variant_fixup "$DATA/config.conf"
     rm -f "$DATA/blocked" "$DATA/insmod"
 }
@@ -153,6 +224,7 @@ main() {
     kmis=$(unpacked_kmis)
     first_kmi=${kmis%% *}
     ui_print "- payload ($kmis): $(ls "$MODPATH/bin/$first_kmi" | tr '\n' ' ')"
+    ui_print "- config modules: $(conf_get modules "$DATA/config.conf")"
 }
 
 main

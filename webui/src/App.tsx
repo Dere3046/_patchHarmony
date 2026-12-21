@@ -19,8 +19,15 @@ import {
   setMockFlavor,
   setMockScenario
 } from './api/bridge';
-import { readForm, resetForm, serializeForm, upsertKmiLine, type ConfigForm } from './api/config';
-import { parseSavedConfig } from './api/parser';
+import {
+  readForm,
+  resetForm,
+  serializeForm,
+  unloadedSelectedModules,
+  upsertKmiLine,
+  type ConfigForm
+} from './api/config';
+import { parseSavedConfig, selectKmi } from './api/parser';
 import { LogsIcon, OverviewIcon, PaletteIcon, ParamsIcon, RefreshIcon, ThemeIcon } from './components/Icons';
 import { LogsPage } from './components/LogsPage';
 import { OverviewPage } from './components/OverviewPage';
@@ -174,9 +181,22 @@ export function App() {
     [snapshot, activeBackends]
   );
   const unsaved = snapshot ? previewText !== basePreview : false;
-  const savedKmi = useMemo(
-    () => (snapshot ? parseSavedConfig(snapshot.savedConfigText).kmi : ''),
+  const parsedSaved = useMemo(
+    () => (snapshot ? parseSavedConfig(snapshot.savedConfigText) : null),
     [snapshot]
+  );
+  const savedKmi = parsedSaved?.kmi || '';
+  const effectiveSavedKmi = useMemo(
+    () => (snapshot ? selectKmi(snapshot.kmis, savedKmi, snapshot.meta.kmi) : ''),
+    [snapshot, savedKmi]
+  );
+  const savedPendingMods = useMemo(
+    () => (snapshot && parsedSaved ? unloadedSelectedModules(snapshot, effectiveSavedKmi, parsedSaved.modules) : []),
+    [snapshot, parsedSaved, effectiveSavedKmi]
+  );
+  const formPendingMods = useMemo(
+    () => (snapshot && form ? unloadedSelectedModules(snapshot, form.kmi, form.modules) : []),
+    [snapshot, form]
   );
   const kmiConfirmed = useMemo(() => {
     if (!snapshot || snapshot.kmis.length <= 1) return true;
@@ -241,7 +261,8 @@ export function App() {
       showToast(dict.toasts.kmiNeedConfirm);
       return;
     }
-    if (snapshot?.loaded) {
+    const pending = useForm ? formPendingMods : savedPendingMods;
+    if (pending.length === 0) {
       showToast(dict.toasts.alreadyLoaded);
       return;
     }
@@ -414,6 +435,7 @@ export function App() {
               selectedKmi={selectedKmi}
               savedKmi={savedKmi}
               kmiConfirmed={kmiConfirmed}
+              pendingLoadMods={savedPendingMods}
               onSelectKmi={setSelectedKmi}
               onConfirmKmi={(k) => void handleConfirmKmi(k)}
               onToggleAuto={(v) => void handleToggleAuto(v)}
@@ -435,6 +457,7 @@ export function App() {
               effectiveMainDefs={effectiveMainDefs}
               previewText={previewText}
               unsaved={unsaved}
+              pendingLoadMods={formPendingMods}
               onResetDefaults={handleResetDefaults}
               onInstallOnce={() => void handleInstall(true)}
               onSaveConfig={() => void handleSaveConfig()}

@@ -86,7 +86,7 @@ active_conf() {
 }
 
 conf_get() {
-    sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -n 1
+    sed -n "s/^$1=//p" "$2" 2>/dev/null | tr -d '\r' | tail -n 1
 }
 
 is_loaded() {
@@ -152,6 +152,7 @@ install_with_conf() {
     local m ko cfg_kmi params out rc
     local loaded=0
     local skipped=0
+    local misc_rc=0
 
     cfg_kmi=$(conf_get kmi "$cfg")
     for m in $(conf_get modules "$cfg"); do
@@ -183,6 +184,7 @@ install_with_conf() {
         [ -n "$out" ] && printf '%s\n' "$out"
         if [ "$rc" -ne 0 ]; then
             if [ "$m" = "droid_lkm_misc" ]; then
+                misc_rc=$rc
                 log "[$mode] droid_lkm_misc failed (rc=$rc), skipped"
                 continue
             fi
@@ -191,6 +193,9 @@ install_with_conf() {
         loaded=$((loaded + 1))
     done
 
+    if [ "$mode" = "manual" ] && [ "$loaded" -eq 0 ] && [ "$misc_rc" -ne 0 ]; then
+        return "$misc_rc"
+    fi
     if [ "$mode" = "manual" ] && [ "$loaded" -eq 0 ] && [ "$skipped" -gt 0 ]; then
         printf 'already loaded\n'
     fi

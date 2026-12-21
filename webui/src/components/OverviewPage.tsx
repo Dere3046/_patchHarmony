@@ -4,7 +4,7 @@
  */
 
 import { miscOrderError } from '../api/config';
-import { parseSavedConfig } from '../api/parser';
+import { hasKo, parseSavedConfig, selectKmi } from '../api/parser';
 import { getLangStrings, isLayoutOkState } from '../i18n';
 import type { Lang, StatusSnapshot } from '../types';
 import { HoldButton } from './HoldButton';
@@ -21,6 +21,7 @@ interface OverviewPageProps {
   selectedKmi: string;
   savedKmi: string;
   kmiConfirmed: boolean;
+  pendingLoadMods: string[];
   onSelectKmi: (kmi: string) => void;
   onConfirmKmi: (kmi: string) => void;
   onToggleAuto: (enable: boolean) => void;
@@ -51,6 +52,7 @@ export function OverviewPage({
   selectedKmi,
   savedKmi,
   kmiConfirmed,
+  pendingLoadMods,
   onSelectKmi,
   onConfirmKmi,
   onToggleAuto,
@@ -107,6 +109,7 @@ export function OverviewPage({
 
   const parsedSaved = parseSavedConfig(snapshot.savedConfigText);
   const savedOrderIssue = miscOrderError(parsedSaved.modules);
+  const activeKmi = selectKmi(snapshot.kmis, parsedSaved.kmi, snapshot.meta.kmi);
   const displayKmi = snapshot.meta.kmi || parsedSaved.kmi || snapshot.kmis[0] || 'unknown';
   const savedPills: { mod: string; val: string }[] = [];
   parsedSaved.modules.forEach((m) => {
@@ -116,7 +119,7 @@ export function OverviewPage({
       savedPills.push({ mod: m, val: dict.defaultParamsTag });
     } else {
       pairs.forEach((p) => {
-        if (p.includes('=')) savedPills.push({ mod: m, val: p });
+        savedPills.push({ mod: m, val: p });
       });
     }
   });
@@ -278,7 +281,26 @@ export function OverviewPage({
           badge: snapshot.vendorLoaded
             ? { text: dict.badges.loaded, cls: 'chip-ok' }
             : { text: dict.badges.unloaded, cls: 'chip-muted' }
-        }
+        },
+        ...(hasKo(snapshot.kos, activeKmi, 'droid_lkm_misc') || snapshot.miscLoaded
+          ? [
+              {
+                title: dict.subsystems.misc,
+                sub: snapshot.miscLoaded
+                  ? `xt=${snapshot.misc.xt?.state ?? '?'} · devtmpfs=${snapshot.misc.devtmpfs?.state ?? '?'} · userns=${snapshot.misc.userns?.state ?? '?'}`
+                  : parsedSaved.modules.includes('droid_lkm_misc')
+                    ? zh
+                      ? '配置已启用，尚未加载'
+                      : 'enabled in config, not loaded'
+                    : zh
+                      ? '未加载'
+                      : 'not loaded',
+                badge: snapshot.miscLoaded
+                  ? { text: dict.badges.loaded, cls: 'chip-ok' }
+                  : { text: dict.badges.unloaded, cls: 'chip-muted' }
+              }
+            ]
+          : [])
       ]
     : [];
 
@@ -388,9 +410,11 @@ export function OverviewPage({
                     ? savedOrderIssue === 'missing-main'
                       ? dict.miscNeedsMain
                       : dict.miscOrderWrong
-                    : snapshot.loaded
-                      ? dict.manualDescLoaded
-                      : dict.manualDescUnloaded}
+                    : snapshot.loaded && pendingLoadMods.length > 0
+                      ? `${dict.manualDescPending}${pendingLoadMods.join(' ')}`
+                      : snapshot.loaded
+                        ? dict.manualDescLoaded
+                        : dict.manualDescUnloaded}
             </div>
           </div>
           <HoldButton
@@ -398,9 +422,14 @@ export function OverviewPage({
             holdingLabel={dict.holdingInstall}
             busyLabel={dict.installingNow}
             doneLabel={dict.installedDone}
-            disabled={snapshot.meta.blocked || !kmiConfirmed || !!savedOrderIssue}
+            disabled={
+              snapshot.meta.blocked ||
+              !kmiConfirmed ||
+              !!savedOrderIssue ||
+              pendingLoadMods.length === 0
+            }
             busy={busy}
-            done={snapshot.loaded}
+            done={(snapshot.loaded || snapshot.vendorLoaded || snapshot.miscLoaded) && pendingLoadMods.length === 0}
             pulseKey={installPulse}
             onConfirm={onInstallNow}
             onShortTap={onShortTapInstall}

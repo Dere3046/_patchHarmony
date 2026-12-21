@@ -427,25 +427,38 @@ class MockBackend {
 
     const mainIdx = conf.modules.indexOf('droid_lkm');
     const miscIdx = conf.modules.indexOf('droid_lkm_misc');
-    snap.loaded = mainIdx >= 0;
+    const wasLoaded = snap.loaded;
+    const wasVendor = snap.vendorLoaded;
+    const wasMisc = snap.miscLoaded;
     const kmi = selectKmi(snap.kmis, conf.kmi, snap.meta.kmi);
-    snap.vendorLoaded = hasKo(snap.kos, kmi, 'droid_lkm_vendor') && conf.modules.includes('droid_lkm_vendor');
-    snap.miscLoaded = snap.loaded && miscIdx > mainIdx && hasKo(snap.kos, kmi, 'droid_lkm_misc');
-    snap.misc = snap.miscLoaded ? mockMisc(conf.droid_lkm_misc) : {};
-    snap.meta.mqueueFs = snap.loaded;
-    snap.meta.devtmpfsFs = snap.misc.devtmpfs?.state === 'ready';
-    snap.activeMainParams = parsedMain;
-    snap.activeVendorParams = kvToObj(conf.droid_lkm_vendor, defVendor);
-    snap.features = snap.loaded ? makeFullFeatures(backends, activeImpl) : null;
-    if (snap.loaded) {
+    const wantMain = mainIdx >= 0 && hasKo(snap.kos, kmi, 'droid_lkm');
+    const wantVendor = conf.modules.includes('droid_lkm_vendor') && hasKo(snap.kos, kmi, 'droid_lkm_vendor');
+    const wantMisc = (wasLoaded || (mainIdx >= 0 && miscIdx > mainIdx)) &&
+      miscIdx >= 0 && hasKo(snap.kos, kmi, 'droid_lkm_misc');
+
+    if (!wasLoaded && wantMain) {
+      snap.loaded = true;
+      snap.meta.mqueueFs = true;
+      snap.activeMainParams = parsedMain;
+      snap.features = makeFullFeatures(backends, activeImpl);
       const kmiNote = conf.kmi ? ` (${conf.kmi})` : '';
       this.moduleLogs.push(
         `11-21 00:49:20 [manual] insmod droid_lkm${kmiNote} params=[${conf.droid_lkm}] rc=0`
       );
     }
-    if (snap.vendorLoaded) {
+    if (!wasVendor && wantVendor) {
+      snap.vendorLoaded = true;
+      snap.activeVendorParams = kvToObj(conf.droid_lkm_vendor, defVendor);
       this.moduleLogs.push(
         `11-21 00:49:20 [manual] insmod droid_lkm_vendor params=[${conf.droid_lkm_vendor}] rc=0`
+      );
+    }
+    if (!wasMisc && snap.loaded && wantMisc) {
+      snap.miscLoaded = true;
+      snap.misc = mockMisc(conf.droid_lkm_misc);
+      snap.meta.devtmpfsFs = snap.misc.devtmpfs?.state === 'ready';
+      this.moduleLogs.push(
+        `11-21 00:49:20 [manual] insmod droid_lkm_misc params=[${conf.droid_lkm_misc}] rc=0`
       );
     }
   }

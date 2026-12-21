@@ -10,6 +10,7 @@ import {
   resetForm,
   serializeForm,
   setModule,
+  unloadedSelectedModules,
   upsertKmiLine
 } from '../src/api/config.ts';
 
@@ -173,4 +174,18 @@ test('extraParamError flags whitespace, equals in key, and schema duplicates', (
   assert.equal(extraParamError([{ id: 1, mod: 'droid_lkm', key: 'a=b', val: '1' }]), 'whitespace');
   assert.equal(extraParamError([{ id: 1, mod: 'droid_lkm', key: 'verbose', val: '1' }]), 'duplicate-known');
   assert.equal(extraParamError([{ id: 1, mod: 'droid_lkm', key: 'custom', val: '1' }]), null);
+});
+
+test('unloadedSelectedModules tracks incremental vendor/misc loads per KMI', () => {
+  const s = parseStatusOutput([
+    '###PHDROID:meta###', `kmi=${kmi}`,
+    '###PHDROID:kmis###', old, kmi,
+    '###PHDROID:kos###', `${old}/droid_lkm.ko`, `${kmi}/droid_lkm.ko`, `${kmi}/droid_lkm_vendor.ko`, `${kmi}/${misc}.ko`,
+    '###PHDROID:modules###', 'droid_lkm 819200 2 - Live 0x0', 'droid_lkm_vendor 552960 0 - Live 0x0',
+    '###PHDROID:config###', `kmi=${kmi}\nmodules=droid_lkm droid_lkm_vendor ${misc}`
+  ].join('\n'));
+  assert.deepEqual(unloadedSelectedModules(s, kmi, ['droid_lkm', 'droid_lkm_vendor', misc]), [misc]);
+  assert.deepEqual(unloadedSelectedModules(s, old, ['droid_lkm', 'droid_lkm_vendor', misc]), []);
+  assert.deepEqual(unloadedSelectedModules(s, kmi, ['droid_lkm', 'droid_lkm_vendor']), []);
+  assert.deepEqual(unloadedSelectedModules({ ...s, miscLoaded: true }, kmi, ['droid_lkm', 'droid_lkm_vendor', misc]), []);
 });

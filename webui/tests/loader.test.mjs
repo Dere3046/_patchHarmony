@@ -71,3 +71,86 @@ test('refresh reads a synthetic WebView tree without seeding config or running s
   assert.equal((await fetchStatus()).savedConfigText, 'modules=droid_lkm');
   assert.equal(readFileSync(join(data, 'config.conf'), 'utf8'), 'modules=droid_lkm\n');
 });
+
+test('customize.sh migrates legacy config to include droid_lkm_misc once while respecting later opt-out', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'phdroid-cust-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const modpath = join(root, 'mod');
+  const data = join(root, 'data');
+  mkdirSync(join(modpath, 'bin/android15-6.6'), { recursive: true });
+  mkdirSync(data, { recursive: true });
+  writeFileSync(join(modpath, 'config.conf'), '');
+  for (const ko of ['droid_lkm.ko', 'droid_lkm_misc.ko', 'droid_lkm_vendor.ko']) {
+    writeFileSync(join(modpath, 'bin/android15-6.6', ko), '');
+  }
+
+  const src = readFileSync(new URL('../../module/customize.sh', import.meta.url), 'utf8');
+  const fns = [
+    'unpacked_kmis', 'detect_modules', 'conf_get', 'has_modules',
+    'append_module_to_conf', 'seed_optional_modules', 'seed_data'
+  ].map((name) => src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]).join('\n');
+  const runSeed = () => spawnSync('sh', ['-c',
+    `ui_print() { echo "$1"; }\nabort() { echo "$1" >&2; exit 1; }\nseed_variant_fixup() { :; }\n${fns}\nseed_data`
+  ], { env: { PATH: '/bin:/usr/bin', MODPATH: modpath, DATA: data }, encoding: 'utf8' });
+
+  // 1. Upgrade from legacy non-misc config with CRLF, comments, duplicate modules=, and custom params
+  const legacyCfg = '# keep comment\r\nmodules=old_line\r\nmodules=droid_lkm droid_lkm_vendor\r\ndroid_lkm=gate=1\r\n';
+  writeFileSync(join(data, 'config.conf'), legacyCfg);
+  let res = runSeed();
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /enabled droid_lkm_misc/);
+  const migrated = readFileSync(join(data, 'config.conf'), 'utf8');
+  assert.match(migrated, /^# keep comment/m);
+  assert.match(migrated, /^modules=old_line\r?$/m);
+  assert.match(migrated, /^modules=droid_lkm droid_lkm_vendor droid_lkm_misc$/m);
+  assert.match(migrated, /^droid_lkm=gate=1/m);
+  assert.match(readFileSync(join(data, '.seeded_mods'), 'utf8'), /droid_lkm_misc/);
+
+  // 2. User explicitly opts out of droid_lkm_misc -> subsequent upgrade must NOT re-add it
+  writeFileSync(join(data, 'config.conf'), 'modules=droid_lkm droid_lkm_vendor\ndroid_lkm=gate=1\n');
+  res = runSeed();
+  assert.equal(res.status, 0, res.stderr);
+  assert.doesNotMatch(res.stdout, /enabled droid_lkm_misc/);
+  assert.equal(readFileSync(join(data, 'config.conf'), 'utf8'), 'modules=droid_lkm droid_lkm_vendor\ndroid_lkm=gate=1\n');
+
+  // 3. Fresh install without DATA/config.conf seeds all unpacked modules including misc
+  rmSync(data, { recursive: true, force: true });
+  writeFileSync(join(modpath, 'config.conf'), '');
+  res = runSeed();
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(readFileSync(join(data, 'config.conf'), 'utf8'), 'modules=droid_lkm droid_lkm_misc droid_lkm_vendor\n');
+  assert.match(readFileSync(join(data, '.seeded_mods'), 'utf8'), /droid_lkm_misc/);
+});
+
+test('service.sh strips CRLF and surfaces manual-mode misc insmod failures when nothing else loaded', (t) => {
+  const root = fixture(t);
+  const data = join(root, 'data');
+  mkdirSync(data, { recursive: true });
+  const cfg = join(data, 'config.conf');
+  writeFileSync(cfg, 'kmi=android15-6.6\r\nmodules=droid_lkm droid_lkm_misc\r\ndroid_lkm_misc=xt=0\r\n');
+
+  const src = readFileSync(new URL('../../module/service.sh', import.meta.url), 'utf8');
+  const fns = ['conf_get', 'has_modules', 'find_ko', 'install_with_conf'].map((name) =>
+    src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]).join('\n');
+  const harness = (mode) => spawnSync('sh', ['-c', `
+    MODDIR=${JSON.stringify(root)}
+    DATA=${JSON.stringify(data)}
+    LOG=${JSON.stringify(join(data, 'phdroid.log'))}
+    log() { :; }
+    sanitize_params() { printf '%s\\n' "$2"; }
+    is_loaded() { [ "$1" = "droid_lkm" ]; }
+    insmod() { echo "insmod failed: $1 [$2]"; return 1; }
+    ${fns}
+    install_with_conf ${JSON.stringify(cfg)} ${mode}
+  `], { env: { PATH: '/bin:/usr/bin' }, encoding: 'utf8' });
+
+  // Manual incremental load of misc fails -> must return non-zero (not falsely claim "already loaded")
+  const manual = harness('manual');
+  assert.equal(manual.status, 1);
+  assert.doesNotMatch(manual.stdout, /already loaded/);
+  assert.match(manual.stdout, /insmod failed: .*droid_lkm_misc\.ko \[xt=0\]/);
+
+  // Boot mode keeps optional misc failure non-fatal
+  const boot = harness('boot');
+  assert.equal(boot.status, 0);
+});
