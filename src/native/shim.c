@@ -11,6 +11,7 @@
 #include <linux/user_namespace.h>
 
 #include "ds.h"
+#include "ds_caps.h"
 #include "ds_ksym.h"
 #include "native_compat.h"
 
@@ -120,6 +121,8 @@ __nocfi noinline void droid_native_do_exit(long code)
 __nocfi noinline struct ucounts *droid_native_inc_ucount(struct user_namespace *ns, kuid_t uid,
 				       enum ucount_type type)
 {
+	if (droid_lkm_userns_runtime_only())
+		ns = droid_lkm_ks.init_user_ns;
 	return droid_native_inc_ucount_fn ?
 		droid_native_inc_ucount_fn(ns, uid, type) : NULL;
 }

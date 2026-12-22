@@ -19,10 +19,13 @@
 #include <linux/sched.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/user_namespace.h>
 
 #include "hk_patch.h"
 #include "ds_hook.h"
 #include "ds.h"
+#include "ds_caps.h"
+#include "ds_ksym.h"
 
 DROID_LKM_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 #include "ds_ipcns.h"
@@ -97,6 +100,70 @@ static enum droid_lkm_ns_kind droid_lkm_ns_name_kind(const char *name, unsigned 
 static const struct droid_lkm_ns_kind_reg __rcu *droid_lkm_ns_kinds[DROID_LKM_NS_KIND_MAX];
 static DEFINE_MUTEX(droid_lkm_ns_kinds_lock);
 static atomic_t droid_lkm_ns_kind_count = ATOMIC_INIT(0);
+static struct user_namespace *(*droid_lkm_ext_userns_get)(struct user_namespace *ns);
+static void (*droid_lkm_ext_userns_put)(struct user_namespace *ns);
+
+static void droid_lkm_ns_kind_sync_userns_locked(void)
+{
+	struct user_namespace *(*get_fn)(struct user_namespace *) = NULL;
+	void (*put_fn)(struct user_namespace *) = NULL;
+	int i;
+
+	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
+		const struct droid_lkm_ns_kind_reg *kind =
+			rcu_dereference_protected(
+				droid_lkm_ns_kinds[i],
+				lockdep_is_held(&droid_lkm_ns_kinds_lock));
+
+		if (!kind || strcmp(kind->name, "user"))
+			continue;
+		get_fn = kind->get_user_ns;
+		put_fn = kind->put_user_ns;
+		break;
+	}
+	WRITE_ONCE(droid_lkm_ext_userns_get, get_fn);
+	WRITE_ONCE(droid_lkm_ext_userns_put, put_fn);
+}
+
+__nocfi noinline struct user_namespace *
+droid_lkm_userns_hold(struct user_namespace *ns)
+{
+	struct user_namespace *(*get_fn)(struct user_namespace *);
+	struct user_namespace *init_uns = droid_lkm_ks.init_user_ns;
+	struct user_namespace *held;
+
+	if (!ns || ns == init_uns)
+		return init_uns;
+
+	rcu_read_lock();
+	get_fn = READ_ONCE(droid_lkm_ext_userns_get);
+	if (get_fn) {
+		held = get_fn(ns);
+		rcu_read_unlock();
+		return held ? held : init_uns;
+	}
+	rcu_read_unlock();
+	return droid_lkm_get_user_ns(ns);
+}
+
+__nocfi noinline void droid_lkm_userns_drop(struct user_namespace *ns)
+{
+	void (*put_fn)(struct user_namespace *);
+	struct user_namespace *init_uns = droid_lkm_ks.init_user_ns;
+
+	if (!ns || ns == init_uns)
+		return;
+
+	rcu_read_lock();
+	put_fn = READ_ONCE(droid_lkm_ext_userns_put);
+	if (put_fn) {
+		put_fn(ns);
+		rcu_read_unlock();
+		return;
+	}
+	rcu_read_unlock();
+	put_user_ns(ns);
+}
 
 DROID_LKM_ENTRY int droid_lkm_ns_kind_register(const struct droid_lkm_ns_kind_reg *kind)
 {
@@ -104,12 +171,15 @@ DROID_LKM_ENTRY int droid_lkm_ns_kind_register(const struct droid_lkm_ns_kind_re
 
 	if (!kind || !kind->name || !kind->ops_for)
 		return -EINVAL;
+	if (droid_lkm_kernel_user_ns() && !strcmp(kind->name, "user"))
+		return -EOPNOTSUPP;
 
 	mutex_lock(&droid_lkm_ns_kinds_lock);
 	for (i = 0; i < DROID_LKM_NS_KIND_MAX; i++) {
 		if (rcu_dereference_protected(
 			    droid_lkm_ns_kinds[i],
 			    lockdep_is_held(&droid_lkm_ns_kinds_lock)) == kind) {
+			droid_lkm_ns_kind_sync_userns_locked();
 			mutex_unlock(&droid_lkm_ns_kinds_lock);
 			return 0;
 		}
@@ -120,6 +190,7 @@ DROID_LKM_ENTRY int droid_lkm_ns_kind_register(const struct droid_lkm_ns_kind_re
 			    lockdep_is_held(&droid_lkm_ns_kinds_lock))) {
 			rcu_assign_pointer(droid_lkm_ns_kinds[i], kind);
 			atomic_inc(&droid_lkm_ns_kind_count);
+			droid_lkm_ns_kind_sync_userns_locked();
 			mutex_unlock(&droid_lkm_ns_kinds_lock);
 			return 0;
 		}
@@ -144,6 +215,7 @@ DROID_LKM_ENTRY void droid_lkm_ns_kind_unregister(const struct droid_lkm_ns_kind
 			removed = true;
 		}
 	}
+	droid_lkm_ns_kind_sync_userns_locked();
 	mutex_unlock(&droid_lkm_ns_kinds_lock);
 	if (removed)
 		synchronize_rcu();
@@ -335,7 +407,7 @@ int droid_lkm_proc_init(void)
 		droid_lkm_orig_ns_lookup = NULL;
 		return -EBUSY;
 	}
-	droid_lkm_proc_pinned = true;
+	WRITE_ONCE(droid_lkm_proc_pinned, true);
 	droid_lkm_dbg("ns hook is permanent: module pinned (rmmod -> -EBUSY)\n");
 
 	/*
@@ -351,6 +423,11 @@ bool droid_lkm_proc_ready(void)
 	return droid_lkm_nsdir_hook.live;
 }
 
+bool droid_lkm_proc_pin_held(void)
+{
+	return READ_ONCE(droid_lkm_proc_pinned);
+}
+
 void droid_lkm_proc_exit(void)
 {
 	droid_lkm_pidns_sysctl_exit();
@@ -360,7 +437,7 @@ void droid_lkm_proc_exit(void)
 		droid_lkm_orig_ns_lookup = NULL;
 	}
 	if (droid_lkm_proc_pinned) {
-		droid_lkm_proc_pinned = false;
+		WRITE_ONCE(droid_lkm_proc_pinned, false);
 		module_put(THIS_MODULE);
 	}
 }

@@ -3,12 +3,22 @@
  * Copyright (C) 2026 dere3046
  */
 
-import { parseSavedConfig } from '../api/parser';
+import { isModuleLoaded, miscOrderError, type MiscOrderIssue } from '../api/config';
+import {
+  hasKo,
+  hasStandaloneMisc,
+  MODULES,
+  parseSavedConfig,
+  selectKmi,
+  STANDALONE_MISC_MODULES
+} from '../api/parser';
 import { getLangStrings, isLayoutOkState } from '../i18n';
 import type { Lang, StatusSnapshot } from '../types';
 import { HoldButton } from './HoldButton';
-import { MduiSegmentedGroup, MduiSwitch } from './MduiControls';
+import { KmiSelect } from './KmiSelect';
+import { MduiSwitch } from './MduiControls';
 import { SpringCard } from './SpringCard';
+import { RuntimeDiagnostics } from './RuntimeDiagnostics';
 
 interface OverviewPageProps {
   lang: Lang;
@@ -18,6 +28,7 @@ interface OverviewPageProps {
   selectedKmi: string;
   savedKmi: string;
   kmiConfirmed: boolean;
+  pendingLoadMods: string[];
   onSelectKmi: (kmi: string) => void;
   onConfirmKmi: (kmi: string) => void;
   onToggleAuto: (enable: boolean) => void;
@@ -48,6 +59,7 @@ export function OverviewPage({
   selectedKmi,
   savedKmi,
   kmiConfirmed,
+  pendingLoadMods,
   onSelectKmi,
   onConfirmKmi,
   onToggleAuto,
@@ -59,15 +71,20 @@ export function OverviewPage({
   const dict = getLangStrings(lang);
   const zh = lang === 'zh';
   const f = snapshot.features;
+  const unknown = zh ? '未上报' : 'Unknown';
+  const noRuntime = snapshot.loaded ? unknown : dict.notLoaded;
 
   let heroCls = 'tonal';
   let heroKey: keyof typeof dict.hero = 'full';
   if (snapshot.meta.blocked) {
     heroCls = 'hero-err';
     heroKey = 'blocked';
-  } else if (!snapshot.loaded || !f) {
+  } else if (!snapshot.loaded) {
     heroCls = 'tonal';
     heroKey = 'unloaded';
+  } else if (!f) {
+    heroCls = 'hero-warn';
+    heroKey = 'noRuntime';
   } else if (!f.layoutTrusted) {
     heroCls = 'hero-warn';
     heroKey = 'untrusted';
@@ -93,8 +110,39 @@ export function OverviewPage({
   if (snapshot.vendorLoaded) {
     loadedMods.push({ mod: 'droid_lkm_vendor' });
   }
+  if (snapshot.miscLoaded) {
+    loadedMods.push({ mod: 'droid_lkm_misc' });
+  }
+  for (const mod of STANDALONE_MISC_MODULES) {
+    if (isModuleLoaded(snapshot, mod)) {
+      loadedMods.push({ mod });
+    }
+  }
 
   const parsedSaved = parseSavedConfig(snapshot.savedConfigText);
+  const activeKmi = selectKmi(snapshot.kmis, parsedSaved.kmi, snapshot.meta.kmi);
+  const savedStandaloneMisc = hasStandaloneMisc(snapshot.kos, activeKmi);
+  const savedOrderIssue = miscOrderError(parsedSaved.modules, savedStandaloneMisc);
+  const savedOrderIssueText = (issue: Exclude<MiscOrderIssue, null>) => {
+    switch (issue) {
+      case 'missing-main':
+        return dict.miscNeedsMain;
+      case 'main-after-misc':
+        return dict.miscOrderWrong;
+      case 'missing-misc':
+        return dict.consumerNeedsMisc;
+      case 'misc-after-consumer':
+        return dict.consumerOrderWrong;
+      case 'userns-missing-main':
+        return dict.usernsNeedsMain;
+      case 'main-after-userns':
+        return dict.usernsOrderWrong;
+    }
+  };
+  const anyModLoaded = MODULES.some((m) => isModuleLoaded(snapshot, m));
+  const miscStandaloneLive = savedStandaloneMisc || Boolean(snapshot.misc.service);
+  const miscFeatState = (row?: { state: string }, loaded?: boolean) =>
+    row?.state ?? (miscStandaloneLive ? (loaded ? 'loaded' : 'off') : '?');
   const displayKmi = snapshot.meta.kmi || parsedSaved.kmi || snapshot.kmis[0] || 'unknown';
   const savedPills: { mod: string; val: string }[] = [];
   parsedSaved.modules.forEach((m) => {
@@ -104,7 +152,7 @@ export function OverviewPage({
       savedPills.push({ mod: m, val: dict.defaultParamsTag });
     } else {
       pairs.forEach((p) => {
-        if (p.includes('=')) savedPills.push({ mod: m, val: p });
+        savedPills.push({ mod: m, val: p });
       });
     }
   });
@@ -117,6 +165,7 @@ export function OverviewPage({
     dict.stageVals.slotOff
   ];
 
+  const nsUnknown = f?.runtime.pidns === 'unknown' || f?.runtime.ipcns === 'unknown';
   const stages = f
     ? [
         {
@@ -136,7 +185,7 @@ export function OverviewPage({
         },
         {
           name: dict.stages[3],
-          val:
+          val: nsUnknown ? unknown :
             f.runtime.pidns === 'ready' && f.runtime.ipcns === 'ready'
               ? dict.stageVals.nsAll
               : f.runtime.pidns === 'ready' || f.runtime.ipcns === 'ready'
@@ -155,7 +204,7 @@ export function OverviewPage({
   const doneCount = stages.filter((st) => st.cls === 'done').length;
   const summaryText =
     !snapshot.loaded || !f
-      ? dict.notLoaded
+      ? noRuntime
       : zh
         ? `${doneCount}/5 就绪`
         : `${doneCount}/5 ready`;
@@ -168,6 +217,10 @@ export function OverviewPage({
           ? 'chip-warn'
           : 'chip-err';
 
+  const inactiveNs = (state: string) => ({
+    text: state === 'unknown' ? unknown : dict.badges.off, cls: 'chip-muted'
+  });
+  const vendor = snapshot.activeVendorParams;
   const subsystemRows = f
     ? [
         {
@@ -177,13 +230,13 @@ export function OverviewPage({
               ? zh
                 ? `后端 ${f.runtime.pidnsImpl}`
                 : `backend ${f.runtime.pidnsImpl}`
-              : zh
+              : f.runtime.pidns === 'unknown' ? unknown : zh
                 ? '未启用'
                 : 'disabled',
           badge:
             f.runtime.pidns === 'ready'
               ? { text: dict.badges.active, cls: 'chip-ok' }
-              : { text: dict.badges.off, cls: 'chip-muted' }
+              : inactiveNs(f.runtime.pidns)
         },
         {
           title: dict.subsystems.ipcns,
@@ -196,13 +249,13 @@ export function OverviewPage({
                 : zh
                   ? '模块独立维护'
                   : 'module owned'
-              : zh
+              : f.runtime.ipcns === 'unknown' ? unknown : zh
                 ? '未启动'
                 : 'inactive',
           badge:
             f.runtime.ipcns === 'ready'
               ? ownerBadge(f.capabilities.ipc_ns.owner, lang)
-              : { text: dict.badges.off, cls: 'chip-muted' }
+              : inactiveNs(f.runtime.ipcns)
         },
         {
           title: dict.subsystems.sysvipc,
@@ -225,15 +278,15 @@ export function OverviewPage({
           sub:
             f.runtime.mqueueFs === 'up'
               ? zh
-                ? '文件系统已挂载'
-                : 'mqueuefs mounted'
+                ? '文件系统已就绪'
+                : 'mqueuefs ready'
               : f.capabilities.posix_mqueue.owner === 'kernel'
                 ? zh
                   ? '内核自带支持'
                   : 'kernel built-in'
                 : zh
-                  ? '未挂载或关闭'
-                  : 'not mounted',
+                  ? '未就绪或关闭'
+                  : 'not ready or off',
           badge:
             f.runtime.mqueueFs === 'up'
               ? { text: dict.badges.module, cls: 'chip-ok' }
@@ -254,16 +307,36 @@ export function OverviewPage({
         {
           title: dict.subsystems.vendor,
           sub: snapshot.vendorLoaded
-            ? `ghost=${snapshot.activeVendorParams.ghost ?? '1'}  ${
-                snapshot.activeVendorParams.ghost_match ?? 'oplus_'
-              }`
+            ? `${zh ? '参数' : 'Options'}: ghost=${vendor.ghost ?? '?'} · ${vendor.ghost_match ?? '?'}`
             : zh
               ? '未加载'
               : 'not loaded',
           badge: snapshot.vendorLoaded
             ? { text: dict.badges.loaded, cls: 'chip-ok' }
             : { text: dict.badges.unloaded, cls: 'chip-muted' }
-        }
+        },
+        ...(hasKo(snapshot.kos, activeKmi, 'droid_lkm_misc') ||
+          snapshot.miscLoaded ||
+          STANDALONE_MISC_MODULES.some((m) => isModuleLoaded(snapshot, m))
+          ? [
+              {
+                title: dict.subsystems.misc,
+                sub: snapshot.miscLoaded
+                  ? `xt=${miscFeatState(snapshot.misc.xt, snapshot.xtLoaded)} · devtmpfs=${miscFeatState(snapshot.misc.devtmpfs, snapshot.devtmpfsLoaded)} · userns=${miscFeatState(snapshot.misc.userns, snapshot.usernsLoaded)}`
+                  : parsedSaved.modules.includes('droid_lkm_misc') ||
+                      STANDALONE_MISC_MODULES.some((m) => parsedSaved.modules.includes(m))
+                    ? zh
+                      ? '配置已启用，尚未加载'
+                      : 'enabled in config, not loaded'
+                    : zh
+                      ? '未加载'
+                      : 'not loaded',
+                badge: snapshot.miscLoaded
+                  ? { text: dict.badges.loaded, cls: 'chip-ok' }
+                  : { text: dict.badges.unloaded, cls: 'chip-muted' }
+              }
+            ]
+          : [])
       ]
     : [];
 
@@ -329,27 +402,7 @@ export function OverviewPage({
               <div className="row-desc">{`${dict.kmiConfirmDesc} (${snapshot.meta.release})`}</div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              {snapshot.kmis.length <= 3 ? (
-                <MduiSegmentedGroup value={selectedKmi} onChange={onSelectKmi}>
-                  {snapshot.kmis.map((k) => (
-                    <mdui-segmented-button key={k} value={k}>
-                      {k}
-                    </mdui-segmented-button>
-                  ))}
-                </MduiSegmentedGroup>
-              ) : (
-                <select
-                  className="select-pill"
-                  value={selectedKmi}
-                  onChange={(e) => onSelectKmi(e.target.value)}
-                >
-                  {snapshot.kmis.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                    </option>
-                  ))}
-                </select>
-              )}
+              <KmiSelect options={snapshot.kmis} value={selectedKmi} onChange={onSelectKmi} disabled={busy} />
               <mdui-button
                 variant={kmiConfirmed ? 'tonal' : 'filled'}
                 disabled={busy || !selectedKmi || kmiConfirmed}
@@ -389,9 +442,13 @@ export function OverviewPage({
                 ? dict.manualDescBlocked
                 : !kmiConfirmed
                   ? dict.manualDescNeedKmi
-                  : snapshot.loaded
-                    ? dict.manualDescLoaded
-                    : dict.manualDescUnloaded}
+                  : savedOrderIssue
+                    ? savedOrderIssueText(savedOrderIssue)
+                    : snapshot.loaded && pendingLoadMods.length > 0
+                      ? `${dict.manualDescPending}${pendingLoadMods.join(' ')}`
+                      : snapshot.loaded
+                        ? dict.manualDescLoaded
+                        : dict.manualDescUnloaded}
             </div>
           </div>
           <HoldButton
@@ -399,9 +456,14 @@ export function OverviewPage({
             holdingLabel={dict.holdingInstall}
             busyLabel={dict.installingNow}
             doneLabel={dict.installedDone}
-            disabled={snapshot.meta.blocked || !kmiConfirmed}
+            disabled={
+              snapshot.meta.blocked ||
+              !kmiConfirmed ||
+              !!savedOrderIssue ||
+              pendingLoadMods.length === 0
+            }
             busy={busy}
-            done={snapshot.loaded}
+            done={anyModLoaded && pendingLoadMods.length === 0}
             pulseKey={installPulse}
             onConfirm={onInstallNow}
             onShortTap={onShortTapInstall}
@@ -470,7 +532,7 @@ export function OverviewPage({
         </div>
 
         {!snapshot.loaded || !f ? (
-          <div className="row-desc">{dict.unloadedHint}</div>
+          <div className="row-desc">{snapshot.loaded ? dict.hero.noRuntime[1] : dict.unloadedHint}</div>
         ) : (
           <>
             <div className="subsys-list">
@@ -517,6 +579,8 @@ export function OverviewPage({
           </>
         )}
       </div>
+
+      <RuntimeDiagnostics lang={lang} snapshot={snapshot} />
 
       <details className="fold">
         <summary>

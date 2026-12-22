@@ -32,6 +32,7 @@
 #include <linux/path.h>
 
 #include "ds.h"
+#include "ds_caps.h"
 #ifdef DROID_LKM_NATIVE_PID
 #include "native_pid.h"
 #include "compat/nsproxy.h"
@@ -194,7 +195,9 @@ bool droid_lkm_pidns_is_ours(struct pid_namespace *ns)
 	return found;
 }
 
-__nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespace *parent)
+__nocfi noinline struct pid_namespace *
+droid_lkm_pidns_create_for(struct pid_namespace *parent,
+			   struct user_namespace *user_ns)
 {
 	struct droid_lkm_pidns_entry *e;
 	struct pid_namespace *ns;
@@ -203,11 +206,12 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 
 	if (!parent)
 		parent = droid_lkm_ks.init_pid_ns;
+	if (!user_ns)
+		user_ns = droid_lkm_task_cred(current)->user_ns;
 
 #ifdef DROID_LKM_NATIVE_PID
 	if (droid_lkm_pid_use_native) {
-		ns = droid_native_create_pid_namespace(
-			droid_lkm_task_cred(current)->user_ns, parent);
+		ns = droid_native_create_pid_namespace(user_ns, parent);
 		if (IS_ERR(ns))
 			return ns;
 		e = kzalloc(sizeof(*e), GFP_KERNEL);
@@ -256,13 +260,14 @@ __nocfi noinline struct pid_namespace *droid_lkm_pidns_create(struct pid_namespa
 	droid_lkm_pidns_set_level(ns, level);
 	droid_lkm_pidns_set_parent(ns, parent);
 	/*
-	 * Ownership follows the creating task's user namespace, so ns_capable()
-	 * on this namespace is correct whether or not the userns module is
-	 * loaded. No reference is taken: a fake namespace never reaches the
-	 * kernel destroy path, and the userns module clears this field before it
-	 * releases a user namespace.
+	 * Published main-backend namespaces are retained until reboot. Only
+	 * misc calls droid_lkm_pidns_detach_user_ns() before freeing an owner.
+	 * Never borrow a native owner or pin it for the rest of the boot, even
+	 * when this build has real get/put helpers. Native PID has its own pair.
 	 */
-	droid_lkm_pidns_set_user_ns(ns, droid_lkm_task_cred(current)->user_ns);
+	if (droid_lkm_kernel_user_ns())
+		user_ns = droid_lkm_ks.init_user_ns;
+	droid_lkm_pidns_set_user_ns(ns, user_ns);
 	droid_lkm_pidns_set_ucounts(ns, NULL);
 	droid_lkm_pidns_set_pid_allocated(ns, PIDNS_ADDING);
 
@@ -311,7 +316,7 @@ struct pid_namespace *droid_lkm_pidns_create_for_current(void)
 	if (!droid_lkm_pidns_is_ours(parent))
 		parent = droid_lkm_ks.init_pid_ns;
 
-	return droid_lkm_pidns_create(parent);
+	return droid_lkm_pidns_create_for(parent, NULL);
 }
 
 struct pid_namespace *droid_lkm_pidns_get(struct pid_namespace *ns)
@@ -409,6 +414,28 @@ __nocfi noinline void droid_lkm_pidns_discard(struct pid_namespace *ns)
 	idr_destroy(droid_lkm_pidns_idr(ns));
 	kmem_cache_free(droid_lkm_pidns_cachep, ns);
 }
+
+/*
+ * Detach any fake pid_namespace that still points at a dying fake
+ * user_namespace before the userns object is freed via RCU.
+ */
+DROID_LKM_ENTRY void droid_lkm_pidns_detach_user_ns(struct user_namespace *uns)
+{
+	struct droid_lkm_pidns_entry *e;
+	unsigned long flags;
+
+	if (!uns || uns == droid_lkm_ks.init_user_ns)
+		return;
+
+	spin_lock_irqsave(&droid_lkm_pidns_lock, flags);
+	list_for_each_entry(e, &droid_lkm_pidns_list, node) {
+		if (e->ns && droid_lkm_pidns_user_ns(e->ns) == uns)
+			droid_lkm_pidns_set_user_ns(e->ns,
+						    droid_lkm_ks.init_user_ns);
+	}
+	spin_unlock_irqrestore(&droid_lkm_pidns_lock, flags);
+}
+EXPORT_SYMBOL_GPL(droid_lkm_pidns_detach_user_ns);
 
 struct pid_namespace *droid_lkm_pidns_task_for_children(struct task_struct *task)
 {
@@ -526,6 +553,11 @@ void droid_lkm_reset_task_ns_refs(void)
 }
 
 static atomic_t droid_lkm_keepalive_held = ATOMIC_INIT(0);
+
+bool droid_lkm_keepalive_active(void)
+{
+	return atomic_read(&droid_lkm_keepalive_held) != 0;
+}
 
 static void droid_lkm_reaper_wake(void)
 {

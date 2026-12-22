@@ -3,15 +3,23 @@
  * Copyright (C) 2026 dere3046
  */
 
+import groovy.json.JsonOutput
+import java.security.MessageDigest
+
 plugins {
     id 'base'
 }
 
 def moduleDir = layout.projectDirectory.dir('module')
 def variantsDir = file('module/variants')
-def outDir = layout.projectDirectory.dir('out')
+def outDir = layout.projectDirectory.dir((project.findProperty('outDir') ?: 'out').toString())
 def outNativeDir = layout.projectDirectory.dir((project.findProperty('outNativeDir') ?: 'out-native').toString())
 def outBothDir = layout.projectDirectory.dir((project.findProperty('outBothDir') ?: 'out-both').toString())
+def standaloneMiscKos = [
+    'droid_lkm_xt.ko': 'xt',
+    'droid_lkm_devtmpfs.ko': 'devtmpfs',
+    'droid_lkm_userns.ko': 'userns'
+]
 
 def prop = new Properties()
 file('module/module.prop').withInputStream { prop.load(it) }
@@ -109,6 +117,29 @@ def resolveWebuiDir = { String fl ->
     return fallback.isDirectory() ? fallback : null
 }
 
+// Inspect staged bytes, after optional module selection and core renaming.
+def readKoMetadata = { File ko ->
+    def command = new ProcessBuilder('readelf', '-W', '-n', '-p', '.modinfo', ko.absolutePath)
+    command.environment().put('LC_ALL', 'C')
+    def process = command.redirectErrorStream(true).start()
+    def output = process.inputStream.getText('UTF-8')
+    def id = output =~ /(?m)(?:NT_GNU_BUILD_ID[^\r\n]*\s+|^\s*)Build ID:\s+([0-9a-fA-F]+)\s*$/
+    def magic = output =~ /(?m)^\s*\[\s*[0-9a-fA-F]+\]\s+vermagic=([^\r\n]+)$/
+    if (process.waitFor() != 0 || !magic.find()) {
+        throw new GradleException("cannot read module metadata: ${ko}")
+    }
+    def parms = [] as Set<String>
+    def parmMatcher = output =~ /(?m)^\s*\[\s*[0-9a-fA-F]+\]\s+parm=([A-Za-z0-9_]+):/
+    while (parmMatcher.find()) {
+        parms.add(parmMatcher.group(1))
+    }
+    [
+        entry: [file: ko.name, sha256: MessageDigest.getInstance('SHA-256').digest(ko.bytes).encodeHex().toString(),
+                build_id: id.find() ? id.group(1) : null, vermagic: magic.group(1).trim()],
+        parms: parms
+    ]
+}
+
 def registerFlavorTasks = { String fl, boolean primary ->
     def spec = flavorSpecs[fl]
     def fullPropVer = "${modVersion}${spec.propSuffix}"
@@ -122,6 +153,7 @@ def registerFlavorTasks = { String fl, boolean primary ->
         from('LICENSE')
         def custSnippet = new File(variantsDir, spec.customizeSnippet).getText('UTF-8').trim()
         def svcSnippet = new File(variantsDir, spec.serviceSnippet).getText('UTF-8').trim()
+        inputs.properties(flavor: fl, version: fullPropVer, code: modCode, customize: custSnippet, service: svcSnippet)
 
         from(moduleDir) {
             exclude 'variants/**'
@@ -158,13 +190,19 @@ def registerFlavorTasks = { String fl, boolean primary ->
                     rename { 'droid_lkm.ko' }
                 }
             }
-            def kVendor = [
-                new File(outDir.asFile, "${k}/droid_lkm_vendor.ko"),
-                new File(outNativeDir.asFile, "${k}/droid_lkm_vendor.ko"),
-                new File(outBothDir.asFile, "${k}/droid_lkm_vendor.ko")
-            ].find { it.isFile() }
-            if (kVendor != null) {
-                from(kVendor) { into "bin/${k}" }
+            def roots = [outDir, outNativeDir, outBothDir].collect { new File(it.asFile, k) }
+            if (coreKo) roots.add(0, coreKo.parentFile)
+            def vendorKo = roots.collect { new File(it, 'droid_lkm_vendor.ko') }.find { it.isFile() }
+            if (vendorKo) from(vendorKo) { into "bin/${k}" }
+            def miscKo = roots.collect { new File(it, 'droid_lkm_misc.ko') }.find { it.isFile() }
+            if (miscKo) {
+                from(miscKo) { into "bin/${k}" }
+                // Standalone feature consumers must come from the same build directory as
+                // droid_lkm_misc.ko so monolithic and standalone outputs cannot cross-mix.
+                standaloneMiscKos.keySet().each { name ->
+                    def consumer = new File(miscKo.parentFile, name)
+                    if (consumer.isFile()) from(consumer) { into "bin/${k}" }
+                }
             }
         }
 
@@ -182,6 +220,27 @@ def registerFlavorTasks = { String fl, boolean primary ->
                 if (!staged.isFile() || staged.getText('UTF-8').contains('@@PHDROID_')) {
                     throw new GradleException("${scriptName} placeholder substitution failed for flavor ${fl}")
                 }
+            }
+            def bin = new File(stageDir.get().asFile, 'bin')
+            if (bin.isDirectory()) bin.eachDir { dir ->
+                def modules = (dir.listFiles() ?: []).findAll { it.isFile() && it.name.endsWith('.ko') }.sort { it.name }
+                def inspected = modules.collectEntries { ko -> [(ko.name): readKoMetadata(ko)] }
+                def presentStandalone = standaloneMiscKos.keySet().findAll { inspected.containsKey(it) }
+                if (presentStandalone) {
+                    if (!inspected.containsKey('droid_lkm_misc.ko')) {
+                        throw new GradleException("standalone consumer(s) ${presentStandalone} staged without droid_lkm_misc.ko in ${dir.name}")
+                    }
+                    def miscParms = inspected['droid_lkm_misc.ko'].parms as Set<String>
+                    presentStandalone.each { koName ->
+                        def feat = standaloneMiscKos[koName]
+                        if (miscParms.contains(feat)) {
+                            throw new GradleException("conflicting built-in '${feat}' in droid_lkm_misc.ko alongside standalone ${koName} in ${dir.name}")
+                        }
+                    }
+                }
+                def manifest = [schema: 1, version: fullPropVer, flavor: fl, kmi: dir.name,
+                                modules: modules.collect { inspected[it.name].entry }]
+                new File(dir, 'manifest.json').setText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)) + '\n', 'UTF-8')
             }
         }
     }

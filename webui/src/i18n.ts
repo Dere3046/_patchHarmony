@@ -21,6 +21,9 @@ export const PALETTE_PRESETS = [
 export const PARAMS_SCHEMA: {
   common: ParamSpec[];
   vendor: ParamSpec[];
+  misc: ParamSpec[];
+  miscHost: ParamSpec[];
+  userns: ParamSpec[];
   diag: ParamSpec[];
 } = {
   common: [
@@ -112,6 +115,58 @@ export const PARAMS_SCHEMA: {
       desc: { zh: '允许触发的调用方模块前缀', en: 'Caller module name prefix' }
     }
   ],
+  misc: [
+    {
+      key: 'devtmpfs',
+      type: 'bool',
+      def: '1',
+      label: { zh: '设备文件系统', en: 'devtmpfs' },
+      desc: { zh: '注册 devtmpfs，维护设备节点', en: 'Register devtmpfs and track device nodes' }
+    },
+    {
+      key: 'xt',
+      type: 'bool',
+      def: '1',
+      label: { zh: '地址类型匹配', en: 'xt_addrtype' },
+      desc: { zh: '补齐缺失的 xt_addrtype 匹配', en: 'Supply missing xt_addrtype matches' }
+    },
+    {
+      key: 'userns',
+      type: 'bool',
+      def: '1',
+      label: { zh: '用户命名空间', en: 'User namespaces' },
+      desc: { zh: '启用后模块可能常驻至重启', en: 'May pin the module until reboot' }
+    }
+  ],
+  miscHost: [
+    {
+      key: 'route',
+      type: 'enum',
+      def: '0',
+      opts: {
+        zh: [['0', '自动'], ['1', '入口写'], ['2', '断点']],
+        en: [['0', 'auto'], ['1', 'text'], ['2', 'kprobe']]
+      },
+      label: { zh: '挂钩路线', en: 'route' },
+      desc: { zh: '供独立扩展复用的挂钩实现策略', en: 'Hook route shared by standalone extensions' }
+    },
+    {
+      key: 'verbose',
+      type: 'bool',
+      def: '0',
+      label: { zh: '详细日志', en: 'verbose' },
+      desc: { zh: '记录扩展宿主符号探测与注册详情', en: 'Log host symbol probes and registrations' }
+    }
+  ],
+  userns: [
+    {
+      key: 'captrace',
+      type: 'bool',
+      def: '0',
+      label: { zh: '权限拒绝追踪', en: 'captrace' },
+      desc: { zh: '记录容器进程被拒绝的 capability 判定', en: 'Log capability checks refused for container tasks' }
+    }
+  ],
   diag: [
     {
       key: 'skip_sysvipc',
@@ -165,7 +220,8 @@ export const I18N = {
     autoDescBlocked: '已开启自启 当前被熔断暂停',
     autoDescNeedKmi: '请先在上方确认目标 KMI 版本再开启自启',
     manualLabel: '手动安装',
-    manualDescLoaded: '模块已加载 改参保存后下次生效',
+    manualDescLoaded: '已选模块均已加载 改参保存后下次生效',
+    manualDescPending: '主模块已加载 可长按补加载：',
     manualDescUnloaded: '按已保存配置加载',
     manualDescBlocked: '开机熔断生效中 需先解除熔断',
     manualDescNeedKmi: '请先确认目标 KMI 版本后安装',
@@ -191,7 +247,7 @@ export const I18N = {
     thState: '状态',
     thField: '字段',
     thLive: 'live',
-    payloadTitle: '模块载荷',
+    payloadTitle: '下次加载的模块',
     mainModLabel: '主模块',
     mainModDesc: '命名空间与进程通信核心',
     kmiSelectLabel: '目标 KMI 版本',
@@ -203,6 +259,30 @@ export const I18N = {
     },
     vendorModLabel: '厂商兼容模块',
     vendorModDesc: '任务查找回退与边界修复',
+    miscModLabel: '容器扩展模块',
+    miscModDesc: 'devtmpfs、xt_addrtype 和 userns，依赖主模块',
+    miscHostLabel: '扩展宿主模块',
+    miscHostDesc: '为独立扩展提供 khook、类型布局与状态面服务',
+    xtModLabel: '地址类型匹配',
+    xtModDesc: '补齐缺失的 xt_addrtype 匹配，依赖扩展宿主',
+    devtmpfsModLabel: '设备文件系统',
+    devtmpfsModDesc: '注册 devtmpfs 并维护设备节点，依赖扩展宿主',
+    usernsModLabel: '用户命名空间',
+    usernsModDesc: '模拟 userns，依赖主模块与扩展宿主，启用后常驻至重启',
+    miscParamsTitle: '容器扩展参数',
+    miscHostParamsTitle: '扩展宿主参数',
+    usernsParamsTitle: '用户命名空间参数',
+    missingKo: '此 KMI 无产物，加载时跳过，保留配置',
+    emptyMods: '请至少选择一个可用模块',
+    miscNeedsMain: '配置已选 droid_lkm_misc 但缺少主模块 droid_lkm，请先修正',
+    miscOrderWrong: '配置中 droid_lkm_misc 排在 droid_lkm 之前，依赖主模块先加载',
+    consumerNeedsMisc: '配置已选独立扩展模块但缺少宿主 droid_lkm_misc，请先修正',
+    consumerOrderWrong: '配置中独立扩展模块排在 droid_lkm_misc 之前，需先加载扩展宿主',
+    usernsNeedsMain: '配置已选 droid_lkm_userns 但缺少主模块 droid_lkm，请先修正',
+    usernsOrderWrong: '配置中 droid_lkm_userns 排在 droid_lkm 之前，依赖主模块先加载',
+    fixOrderBtn: '修正顺序',
+    extraBadChars: '附加参数名不能含空白或等号，参数值不能含空白',
+    extraDupKey: '附加参数名与上方已知参数重复，请直接修改对应开关',
     commonParamsTitle: '常用参数',
     vendorParamsTitle: '厂商参数',
     diagParamsTitle: '诊断参数',
@@ -225,7 +305,7 @@ export const I18N = {
     emptyLog: '无匹配日志',
     notLoaded: '未加载',
     unloadedHint: '加载模块后显示各子系统实时状态',
-    currentValPrefix: '当前:',
+    currentValPrefix: '配置:',
     scenarios: {
       full: '预览: 完全就绪',
       degraded: '预览: 降级运行',
@@ -237,9 +317,10 @@ export const I18N = {
     hero: {
       blocked: ['开机熔断', '模块未加载 已触发防砖保护'],
       unloaded: ['未加载', '内核模块尚未加载'],
+      noRuntime: ['主模块已加载', '无法读取主模块运行状态'],
       untrusted: ['布局未信任', '核心功能处于关闭状态'],
       degraded: ['降级运行', '部分挂钩或子系统未启动'],
-      full: ['完全就绪', '全部核心子系统已激活']
+      full: ['核心就绪', '主模块与关键挂钩已就绪']
     },
     stages: ['初始化', '布局', '关键挂钩', '命名空间', '系统调用'],
     stageVals: {
@@ -264,7 +345,8 @@ export const I18N = {
       sysvipc: 'SysV 进程通信',
       mqueue: 'POSIX 消息队列',
       procNspid: '进程视图与状态',
-      vendor: '厂商兼容'
+      vendor: '厂商兼容',
+      misc: '容器扩展'
     },
     badges: {
       module: '模块接管',
@@ -341,7 +423,8 @@ export const I18N = {
     autoDescBlocked: 'Enabled but paused by boot guard',
     autoDescNeedKmi: 'Confirm target KMI version before enabling auto boot',
     manualLabel: 'Manual load',
-    manualDescLoaded: 'Already loaded save params for next load',
+    manualDescLoaded: 'Selected modules already loaded save params for next load',
+    manualDescPending: 'Main loaded hold to load remaining: ',
     manualDescUnloaded: 'Load using saved config',
     manualDescBlocked: 'Blocked clear boot guard before load',
     manualDescNeedKmi: 'Confirm target KMI version before load',
@@ -367,7 +450,7 @@ export const I18N = {
     thState: 'State',
     thField: 'Field',
     thLive: 'live',
-    payloadTitle: 'Payloads',
+    payloadTitle: 'Modules for next load',
     mainModLabel: 'droid_lkm',
     mainModDesc: 'Core namespace and IPC shim',
     kmiSelectLabel: 'Target KMI',
@@ -379,6 +462,30 @@ export const I18N = {
     },
     vendorModLabel: 'droid_lkm_vendor',
     vendorModDesc: 'Vendor task lookup and bounds fix',
+    miscModLabel: 'droid_lkm_misc',
+    miscModDesc: 'devtmpfs, xt_addrtype and userns. Requires the main module.',
+    miscHostLabel: 'droid_lkm_misc',
+    miscHostDesc: 'Service host (khook, type layout and status) for standalone extensions.',
+    xtModLabel: 'droid_lkm_xt',
+    xtModDesc: 'Ported xt_addrtype matches. Requires droid_lkm_misc.',
+    devtmpfsModLabel: 'droid_lkm_devtmpfs',
+    devtmpfsModDesc: 'Ported devtmpfs filesystem and device nodes. Requires droid_lkm_misc.',
+    usernsModLabel: 'droid_lkm_userns',
+    usernsModDesc: 'Fake user namespaces. Requires droid_lkm and droid_lkm_misc; pins until reboot.',
+    miscParamsTitle: 'Container extensions',
+    miscHostParamsTitle: 'Extension host parameters',
+    usernsParamsTitle: 'User namespace parameters',
+    missingKo: 'Absent for this KMI. Skipped on load; settings retained.',
+    emptyMods: 'Select at least one available module',
+    miscNeedsMain: 'droid_lkm_misc is selected without droid_lkm; fix dependencies before saving or loading',
+    miscOrderWrong: 'droid_lkm_misc appears before droid_lkm; main module must load first',
+    consumerNeedsMisc: 'A standalone extension is selected without droid_lkm_misc; fix dependencies before saving or loading',
+    consumerOrderWrong: 'A standalone extension appears before droid_lkm_misc; host must load first',
+    usernsNeedsMain: 'droid_lkm_userns is selected without droid_lkm; fix dependencies before saving or loading',
+    usernsOrderWrong: 'droid_lkm_userns appears before droid_lkm; main module must load first',
+    fixOrderBtn: 'Fix order',
+    extraBadChars: 'Extra parameter keys cannot contain spaces or =, and values cannot contain spaces',
+    extraDupKey: 'Extra parameter duplicates a known option above; edit that control directly',
     commonParamsTitle: 'Common parameters',
     vendorParamsTitle: 'Vendor parameters',
     diagParamsTitle: 'Diagnostic parameters',
@@ -413,9 +520,10 @@ export const I18N = {
     hero: {
       blocked: ['Blocked', 'Boot guard prevented auto load'],
       unloaded: ['Unloaded', 'Kernel modules not loaded'],
+      noRuntime: ['Main module loaded', 'Runtime status unavailable'],
       untrusted: ['Untrusted', 'Core features stay off'],
       degraded: ['Degraded', 'Some hooks or features are off'],
-      full: ['Ready', 'All core subsystems active']
+      full: ['Core ready', 'Main module and critical hooks ready']
     },
     stages: ['Init', 'Layout', 'Hooks', 'Namespaces', 'Syscalls'],
     stageVals: {
@@ -440,7 +548,8 @@ export const I18N = {
       sysvipc: 'SysV IPC',
       mqueue: 'POSIX mqueue',
       procNspid: 'Proc NS & NSpid',
-      vendor: 'Vendor compat'
+      vendor: 'Vendor compat',
+      misc: 'Container extensions'
     },
     badges: {
       module: 'module',

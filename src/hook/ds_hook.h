@@ -12,6 +12,8 @@
 
 #include "hk_api.h"
 
+struct module;
+
 enum ds_hook_route {
 	DS_HOOK_NONE = 0,	/* nothing is in place */
 	DS_HOOK_SLOT,		/* a pointer in a kernel table was replaced */
@@ -43,6 +45,7 @@ enum ds_hook_guard {
 struct ds_hook {
 	struct list_head node;
 	const char *name;	/* the target as it was named, for the report */
+	struct module *owner;	/* module owning the replacement wrapper */
 	struct hk_hook hook;	/* transport handle for inline and kprobe routes */
 	void **slot;		/* the field the slot route wrote */
 	void **orig_slot;
@@ -67,6 +70,10 @@ int ds_hook_install_guard(struct ds_hook *h, const char *sym, const char *wrap,
 int ds_hook_install_guard_flags(struct ds_hook *h, const char *sym,
 				const char *wrap, enum ds_hook_guard guard,
 				u32 flags, void **orig);
+int ds_hook_install_guard_owner(struct ds_hook *h, struct module *owner,
+				const char *sym, const char *wrap,
+				enum ds_hook_guard guard, u32 flags,
+				void **orig);
 int ds_hook_install_text(struct ds_hook *h, const char *sym, const char *wrap,
 			 void **orig);
 int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
@@ -79,6 +86,10 @@ int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
 int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
 			       const char *sym, const char *wrap,
 			       enum ds_hook_guard guard, void **orig);
+int ds_hook_install_slot_guard_owner(struct ds_hook *h, struct module *owner,
+				     void **slot, const void *repl,
+				     const char *sym, const char *wrap,
+				     enum ds_hook_guard guard, void **orig);
 
 /* a replacement whose absence refuses the load unless degrade=1 */
 int ds_hook_install_critical(struct ds_hook *h, const char *sym,

@@ -3,6 +3,7 @@
  * Copyright (C) 2026 Dere3046
  */
 
+#include <linux/atomic.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/sched.h>
@@ -58,6 +59,18 @@ static struct ds_compat_layout dlc_ddl_layout_table = {
 static struct ds_hook dlc_ddl_hook;
 static u32 dlc_ddl_pid_off;
 static u32 dlc_ddl_comm_off;
+static atomic64_t dlc_ddl_bounds_skips = ATOMIC64_INIT(0);
+static const char *dlc_ddl_state = "init";
+
+DROID_LKM_ENTRY int dlc_ddl_stats_get(char *buf, const struct kernel_param *kp)
+{
+	const char *state = smp_load_acquire(&dlc_ddl_state);
+	const char *route = (!strcmp(state, "active") && READ_ONCE(dlc_ddl_hook.live)) ?
+		ds_hook_route_name(READ_ONCE(dlc_ddl_hook.route)) : "none";
+
+	return scnprintf(buf, PAGE_SIZE, "state=%s route=%s bounds_skips=%lld\n",
+			 state, route, (long long)atomic64_read(&dlc_ddl_bounds_skips));
+}
 
 DROID_LKM_ENTRY __nocfi noinline void dlc_ddl_update_wrap(struct task_struct *p)
 {
@@ -70,8 +83,10 @@ DROID_LKM_ENTRY __nocfi noinline void dlc_ddl_update_wrap(struct task_struct *p)
 		return;
 
 	pid = *(const pid_t *)((const char *)p + dlc_ddl_pid_off);
-	if (pid <= 0 || pid >= PID_MAX_DEFAULT)
+	if (pid <= 0 || pid >= PID_MAX_DEFAULT) {
+		atomic64_inc(&dlc_ddl_bounds_skips);
 		return;
+	}
 
 	memcpy(comm, (const char *)p + dlc_ddl_comm_off, TASK_COMM_LEN - 1);
 	comm[TASK_COMM_LEN - 1] = '\0';
@@ -88,8 +103,10 @@ int dlc_ddl_hit_init(void)
 	unsigned int i;
 	int ret;
 
-	if (!dlc_vendor_syms.ddl_sdata || !dlc_vendor_syms.ddl_update)
+	if (!dlc_vendor_syms.ddl_sdata || !dlc_vendor_syms.ddl_update) {
+		smp_store_release(&dlc_ddl_state, "absent");
 		return 0;
+	}
 
 	(void)ds_compat_layout_init(&dlc_ddl_layout_table);
 	for (i = 0; i < ARRAY_SIZE(dlc_ddl_fields); i++) {
@@ -103,6 +120,7 @@ int dlc_ddl_hit_init(void)
 		pr_warn("[W] [droid_lkm_vendor] ddl: task_struct.%s layout %s (size %u, expected %u), hook skipped\n",
 			f->member, ds_compat_state_name(f->state),
 			f->live_size, f->build_size);
+		smp_store_release(&dlc_ddl_state, "layout_mismatch");
 		return 0;
 	}
 	dlc_ddl_pid_off = dlc_ddl_fields[DLC_DDL_F_PID].live;
@@ -114,6 +132,7 @@ int dlc_ddl_hit_init(void)
 	if (ret)
 		pr_warn("[W] [droid_lkm_vendor] ddl: no route took update_ddl_hit_history (%d)\n",
 			ret);
+	smp_store_release(&dlc_ddl_state, ret ? "install_failed" : "active");
 	return 0;
 }
 
@@ -121,4 +140,5 @@ void dlc_ddl_hit_exit(void)
 {
 	if (dlc_ddl_hook.live)
 		ds_hook_remove(&dlc_ddl_hook);
+	smp_store_release(&dlc_ddl_state, "inactive");
 }

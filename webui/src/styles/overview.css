@@ -137,6 +137,8 @@
 }
 
 .metric-pill {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   background: rgb(var(--mdui-color-surface-container-high));
   border-radius: var(--ph-shape-small);
   padding: 6px 10px;
@@ -144,6 +146,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.diagnostics .row-desc {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
 .metric-k {

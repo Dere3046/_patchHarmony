@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build",
     "build:flavors": "tsc -b && VITE_PHDROID_FLAVOR=standard VITE_OUT_DIR=dist-standard vite build && VITE_PHDROID_FLAVOR=native VITE_OUT_DIR=dist-native vite build && VITE_PHDROID_FLAVOR=main-native VITE_OUT_DIR=dist-main-native vite build",

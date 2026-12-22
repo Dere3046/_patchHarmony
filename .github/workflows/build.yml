@@ -7,7 +7,10 @@ on:
       - 'Makefile'
       - 'mk/**'
       - 'deps.lst'
+      - '.sdk-version'
       - 'scripts/fetch-deps.sh'
+      - 'scripts/audit-ko-relocs.sh'
+      - 'scripts/test-audit-ko-relocs.sh'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -33,11 +36,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Fetch deps
-        env:
-          KMSDK_TOKEN: ${{ secrets.KMSDK_TOKEN }}
-        run: |
-          git config --global url."https://x-access-token:${KMSDK_TOKEN}@github.com/".insteadOf "git@github.com:"
-          scripts/fetch-deps.sh
+        run: scripts/fetch-deps.sh
 
       - name: Build ${{ matrix.target.kmi }}
         run: |
@@ -51,10 +50,47 @@ jobs:
             exit 1
           fi
 
+      - name: Test relocation parser
+        if: matrix.target.kmi == 'android15-6.6'
+        run: scripts/test-audit-ko-relocs.sh
+
+      - name: Relocation audit
+        run: make VER=${{ matrix.target.kmi }} audit-ko
+
+      - name: Build ${{ matrix.target.kmi }} (standalone misc features)
+        run: |
+          make VER=${{ matrix.target.kmi }}-standalone DROID_LKM_MISC_STANDALONE=1 > build-standalone.log 2>&1 || { tail -50 build-standalone.log; exit 1; }
+          tail -5 build-standalone.log
+
+      - name: Zero warning gate (standalone)
+        run: |
+          if grep -nE "error:|warning:" build-standalone.log; then
+            echo "standalone build log is not clean"
+            exit 1
+          fi
+
+      - name: Relocation audit (standalone)
+        run: make VER=${{ matrix.target.kmi }}-standalone DROID_LKM_MISC_STANDALONE=1 audit-ko
+
+      - name: Report module sizes
+        run: |
+          echo "=== default ==="
+          ls -lh out/${{ matrix.target.kmi }}/*.ko
+          echo "=== standalone ==="
+          ls -lh out/${{ matrix.target.kmi }}-standalone/*.ko
+
       - uses: actions/upload-artifact@v4
         with:
           name: droid_lkm-${{ matrix.target.kmi }}
           path: |
             out/${{ matrix.target.kmi }}/droid_lkm.ko
             out/${{ matrix.target.kmi }}/droid_lkm_vendor.ko
-          if-no-files-found: warn
+            out/${{ matrix.target.kmi }}/droid_lkm_misc.ko
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: droid_lkm-standalone-${{ matrix.target.kmi }}
+          path: |
+            out/${{ matrix.target.kmi }}-standalone/*.ko
+          if-no-files-found: error

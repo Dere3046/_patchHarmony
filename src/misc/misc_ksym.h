@@ -7,62 +7,62 @@
 #define DROID_LKM_MISC_KSYM_H
 
 #include <linux/types.h>
-#include <linux/netfilter/x_tables.h>
+#include <linux/module.h>
+#include <linux/cred.h>
+#include <linux/fs_struct.h>
+#include <linux/key.h>
+#include <linux/proc_ns.h>
+#include <linux/nsproxy.h>
+#include <linux/mutex.h>
+#include <net/net_namespace.h>
 
-struct net;
-struct net_device;
-struct dst_entry;
-struct flowi;
-struct in6_addr;
 struct cred;
 struct key;
 struct mnt_idmap;
+struct user_namespace;
 struct nsproxy;
 struct fs_struct;
 struct task_struct;
-struct droid_lkm_ns_kind_reg;
 
 /*
  * CONFIG_TRIM_UNUSED_KSYMS and the vendor abi_symbollist mean an exported symbol is not
  * necessarily in the ksymtab. everything is resolved by name, a missing thunk disables the
- * feature that needs it and never becomes an unresolved import
+ * feature that needs it and never becomes an unresolved import.
+ *
+ * a thunk's type is the kernel's own, taken with typeof(&symbol): clang's cfi hashes the
+ * whole function type at an indirect call, so a prototype written out here is a fatal cfi
+ * failure the moment it drifts by one qualifier, and only the ones this build has no
+ * declaration for are written out
  */
 struct droid_lkm_misc_ksym {
-	/* xt */
-	int (*xt_register_matches)(struct xt_match *match, unsigned int n);
-	void (*xt_unregister_matches)(struct xt_match *match, unsigned int n);
-	unsigned int (*inet_dev_addr_type)(struct net *net,
-					   const struct net_device *dev,
-					   __be32 addr);
-	bool (*ipv6_chk_addr)(struct net *net, const struct in6_addr *addr,
-			      const struct net_device *dev, int strict);
-	int (*__ipv6_addr_type)(const struct in6_addr *addr);
-	int (*__nf_ip6_route)(struct net *net, struct dst_entry **dst,
-			      struct flowi *fl, bool strict);
-
 	/* fake namespaces */
-	int (*proc_alloc_inum)(unsigned int *inum);
-	void (*proc_free_inum)(unsigned int inum);
-	struct cred *(*prepare_creds)(void);
-	int (*commit_creds)(struct cred *new);
-	void (*key_put)(struct key *key);
-
-	/* optional main module entry points */
-	int (*ns_kind_register)(const struct droid_lkm_ns_kind_reg *kind);
-	void (*ns_kind_unregister)(const struct droid_lkm_ns_kind_reg *kind);
+	typeof(&proc_alloc_inum)		proc_alloc_inum;
+	typeof(&proc_free_inum)			proc_free_inum;
+	typeof(&prepare_creds)			prepare_creds;
+	typeof(&commit_creds)			commit_creds;
+	typeof(&key_put)			key_put;
+	typeof(&current_chrooted)		current_chrooted;
+	typeof(&register_pernet_subsys)		register_pernet_subsys;
+	typeof(&unregister_pernet_subsys)	unregister_pernet_subsys;
+	typeof(&mutex_lock_killable)		mutex_lock_killable;
 
 	/* the single capability decision function, resolved for the trace only */
 	int (*cap_capable)(const struct cred *cred, struct user_namespace *targ_ns,
 			   int cap, unsigned int opts);
+	int (*security_capable)(const struct cred *cred, struct user_namespace *ns,
+				int cap, unsigned int opts);
 
 	/* address of the kernel's "no idmap" sentinel, compared by pointer */
 	const struct mnt_idmap *nop_mnt_idmap;
 
 	/* namespace construction, called with the container's own user namespace */
-	struct nsproxy *(*create_new_namespaces)(unsigned long flags,
-						 struct task_struct *tsk,
-						 struct user_namespace *user_ns,
-						 struct fs_struct *new_fs);
+	typeof(&unshare_nsproxy_namespaces) unshare_nsproxy_namespaces;
+	typeof(&switch_task_namespaces) switch_task_namespaces;
+	typeof(&free_nsproxy) free_nsproxy;
+	typeof(&copy_fs_struct) copy_fs_struct;
+	typeof(&free_fs_struct) free_fs_struct;
+	typeof(&set_fs_root) set_fs_root;
+	typeof(&set_fs_pwd) set_fs_pwd;
 
 	/* the initial task, read for the initial mount namespace pointer */
 	struct task_struct *init_task;
@@ -70,12 +70,7 @@ struct droid_lkm_misc_ksym {
 
 extern struct droid_lkm_misc_ksym droid_lkm_misc_ks;
 
-/* mirrors the kernel inline, which masks the raw type down to 16 bits */
-static inline int droid_lkm_misc_ipv6_addr_type(const struct in6_addr *addr)
-{
-	return droid_lkm_misc_ks.__ipv6_addr_type(addr) & 0xffff;
-}
-
+int droid_lkm_misc_mutex_lock_killable(struct mutex *lock);
 int droid_lkm_misc_ksym_init(void);
 void droid_lkm_misc_ksym_probe(void);
 

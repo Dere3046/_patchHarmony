@@ -81,7 +81,7 @@ html.mdui-theme-dark body {
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-width: 0;
+  min-width: 86px;
 }
 
 .top-bar-title h1 {
@@ -101,6 +101,9 @@ html.mdui-theme-dark body {
 
 .top-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
   align-items: center;
   gap: 4px;
 }
