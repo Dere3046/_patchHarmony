@@ -23,7 +23,10 @@ compatibility.
 
 The optional `droid_lkm_misc.ko` is built for 5.15 through 6.12 (`devtmpfs`,
 `xt_addrtype`, and fake user namespaces for selected sandbox workloads;
-rootless containers are unsupported).
+rootless containers are unsupported). Building with `DROID_LKM_MISC_STANDALONE=1`
+(default in module zip packaging) splits these features into standalone
+`droid_lkm_xt.ko`, `droid_lkm_devtmpfs.ko`, and `droid_lkm_userns.ko` modules
+backed by `droid_lkm_misc.ko` as the service host.
 
 With `CONFIG_PID_NS=n`, the `main` backend retains published PID namespaces
 until reboot because the kernel can still hold uncounted references. The
@@ -33,10 +36,13 @@ Check `pidns objects` in `/proc/droid_lkm/features` before long runs.
 ## Configuration and read-only diagnostics
 
 WebUI lists payloads for the selected KMI. Switches apply to the next load;
-loaded badges and feature states describe the running kernel. The optional
+loaded badges and feature states describe the running kernel. In built-in mode
 `droid_lkm_misc` requires the main module and exposes `devtmpfs`, `xt` and
-`userns` switches. Missing optional modules are skipped without discarding
-their configuration. Refresh never seeds or overwrites the configuration.
+`userns` switches; in standalone mode `droid_lkm_misc` acts as the host for
+`droid_lkm_xt`, `droid_lkm_devtmpfs`, and `droid_lkm_userns` (with only
+`droid_lkm_userns` requiring the main module). Missing optional modules are
+skipped without discarding their configuration. Refresh never seeds or
+overwrites the configuration.
 
 - `/proc/droid_lkm/features` separates PID retention and IPC retirement from
   readiness. In `resources`, `proc_pin` and `keepalive` are separate references.
