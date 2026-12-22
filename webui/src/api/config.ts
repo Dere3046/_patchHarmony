@@ -2,7 +2,14 @@
 import { PARAMS_SCHEMA } from '../i18n.ts';
 import type { ExtraParam, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
 import { effectiveMainDefaults, harmonizeMainParams } from '../variants/flavor.ts';
-import { hasKo, MODULES, parseSavedConfig, selectKmi } from './parser.ts';
+import {
+  hasKo,
+  hasStandaloneMisc,
+  MODULES,
+  parseSavedConfig,
+  selectKmi,
+  STANDALONE_MISC_MODULES
+} from './parser.ts';
 
 export interface ConfigForm {
   kmi: string;
@@ -12,20 +19,60 @@ export interface ConfigForm {
   cleared?: ModuleName[];
 }
 
-export type MiscOrderIssue = 'missing-main' | 'main-after-misc' | null;
+export type MiscOrderIssue =
+  | 'missing-main'
+  | 'main-after-misc'
+  | 'missing-misc'
+  | 'misc-after-consumer'
+  | 'userns-missing-main'
+  | 'main-after-userns'
+  | null;
 
-export function miscOrderError(modules: string[]): MiscOrderIssue {
-  const miscIdx = modules.indexOf('droid_lkm_misc');
-  if (miscIdx < 0) return null;
+function firstConsumerIdx(modules: string[]): number {
+  let min = -1;
+  for (const mod of STANDALONE_MISC_MODULES) {
+    const idx = modules.indexOf(mod);
+    if (idx >= 0 && (min < 0 || idx < min)) min = idx;
+  }
+  return min;
+}
+
+export function miscOrderError(modules: string[], standalone = false): MiscOrderIssue {
   const mainIdx = modules.indexOf('droid_lkm');
-  if (mainIdx < 0) return 'missing-main';
-  return mainIdx > miscIdx ? 'main-after-misc' : null;
+  const miscIdx = modules.indexOf('droid_lkm_misc');
+  const consumerIdx = firstConsumerIdx(modules);
+  const usernsIdx = modules.indexOf('droid_lkm_userns');
+
+  if (!standalone && miscIdx >= 0) {
+    if (mainIdx < 0) return 'missing-main';
+    if (mainIdx > miscIdx) return 'main-after-misc';
+  }
+  if (consumerIdx >= 0) {
+    if (miscIdx < 0) return 'missing-misc';
+    if (miscIdx > consumerIdx) return 'misc-after-consumer';
+  }
+  if (usernsIdx >= 0) {
+    if (mainIdx < 0) return 'userns-missing-main';
+    if (mainIdx > usernsIdx) return 'main-after-userns';
+  }
+  return null;
 }
 
 export function isModuleLoaded(snap: StatusSnapshot, mod: ModuleName): boolean {
-  if (mod === 'droid_lkm') return snap.loaded;
-  if (mod === 'droid_lkm_vendor') return snap.vendorLoaded;
-  return snap.miscLoaded;
+  switch (mod) {
+    case 'droid_lkm':
+      return snap.loaded;
+    case 'droid_lkm_vendor':
+      return snap.vendorLoaded;
+    case 'droid_lkm_misc':
+      return snap.miscLoaded;
+    case 'droid_lkm_xt':
+      return snap.xtLoaded;
+    case 'droid_lkm_devtmpfs':
+      return snap.devtmpfsLoaded;
+    case 'droid_lkm_userns':
+      return snap.usernsLoaded;
+  }
 }
 
 export function unloadedSelectedModules(
@@ -46,16 +93,60 @@ export function unloadedSelectedModules(
   return pending;
 }
 
-export function fixMiscOrder(form: ConfigForm): ConfigForm {
-  const issue = miscOrderError(form.modules);
+export function fixMiscOrder(form: ConfigForm, standalone = false): ConfigForm {
+  const issue = miscOrderError(form.modules, standalone);
   if (!issue) return form;
-  const withoutMain = form.modules.filter((m) => m !== 'droid_lkm');
-  const miscIdx = withoutMain.indexOf('droid_lkm_misc');
-  const modules = [...withoutMain.slice(0, miscIdx), 'droid_lkm', ...withoutMain.slice(miscIdx)];
+  let modules = [...form.modules];
+
+  const cIdx = firstConsumerIdx(modules);
+  if (cIdx >= 0) {
+    const miscIdx = modules.indexOf('droid_lkm_misc');
+    if (miscIdx < 0 || miscIdx > cIdx) {
+      modules = modules.filter((m) => m !== 'droid_lkm_misc');
+      const target = firstConsumerIdx(modules);
+      modules.splice(target, 0, 'droid_lkm_misc');
+    }
+  }
+
+  const miscIdx = modules.indexOf('droid_lkm_misc');
+  const usernsIdx = modules.indexOf('droid_lkm_userns');
+  let needMainBefore = -1;
+  if (!standalone && miscIdx >= 0) needMainBefore = miscIdx;
+  if (usernsIdx >= 0) {
+    const anchor = miscIdx >= 0 && miscIdx < usernsIdx ? miscIdx : usernsIdx;
+    needMainBefore = needMainBefore < 0 ? anchor : Math.min(needMainBefore, anchor);
+  }
+  if (needMainBefore >= 0) {
+    const mainIdx = modules.indexOf('droid_lkm');
+    if (mainIdx < 0 || mainIdx > needMainBefore) {
+      modules = modules.filter((m) => m !== 'droid_lkm');
+      const mIdx = modules.indexOf('droid_lkm_misc');
+      const uIdx = modules.indexOf('droid_lkm_userns');
+      let target = !standalone && mIdx >= 0 ? mIdx : uIdx;
+      if (uIdx >= 0 && mIdx >= 0 && mIdx < uIdx) target = Math.min(target, mIdx);
+      modules.splice(target, 0, 'droid_lkm');
+    }
+  }
+
   return { ...form, modules };
 }
 
-export function extraParamError(extras: ExtraParam[]): 'whitespace' | 'duplicate-known' | null {
+function specsFor(standalone: boolean): Record<ModuleName, ParamSpec[]> {
+  return {
+    droid_lkm: [...PARAMS_SCHEMA.common, ...PARAMS_SCHEMA.diag],
+    droid_lkm_vendor: PARAMS_SCHEMA.vendor,
+    droid_lkm_misc: standalone ? PARAMS_SCHEMA.miscHost : PARAMS_SCHEMA.misc,
+    droid_lkm_xt: [],
+    droid_lkm_devtmpfs: [],
+    droid_lkm_userns: PARAMS_SCHEMA.userns
+  };
+}
+
+export function extraParamError(
+  extras: ExtraParam[],
+  standalone = false
+): 'whitespace' | 'duplicate-known' | null {
+  const specs = specsFor(standalone);
   for (const p of extras) {
     const key = p.key.trim();
     if (!key) continue;
@@ -65,13 +156,7 @@ export function extraParamError(extras: ExtraParam[]): 'whitespace' | 'duplicate
   return null;
 }
 
-const specs: Record<ModuleName, ParamSpec[]> = {
-  droid_lkm: [...PARAMS_SCHEMA.common, ...PARAMS_SCHEMA.diag],
-  droid_lkm_vendor: PARAMS_SCHEMA.vendor,
-  droid_lkm_misc: PARAMS_SCHEMA.misc
-};
-
-function paramTokens(mod: ModuleName, text: string) {
+function paramTokens(specs: Record<ModuleName, ParamSpec[]>, mod: ModuleName, text: string) {
   return text.split(/\s+/).filter(Boolean).map((raw) => {
     const eq = raw.indexOf('=');
     const key = eq < 0 ? raw : raw.slice(0, eq);
@@ -94,21 +179,26 @@ function defaults(schema: ParamSpec[]) {
   return Object.fromEntries(schema.map((p) => [p.key, p.def]));
 }
 
-function defaultValues(backends: PidBackendMask) {
+function defaultValues(backends: PidBackendMask, standalone: boolean): Record<ModuleName, Record<string, string>> {
   return {
     droid_lkm: effectiveMainDefaults(backends),
     droid_lkm_vendor: defaults(PARAMS_SCHEMA.vendor),
-    droid_lkm_misc: defaults(PARAMS_SCHEMA.misc)
+    droid_lkm_misc: defaults(standalone ? PARAMS_SCHEMA.miscHost : PARAMS_SCHEMA.misc),
+    droid_lkm_xt: {},
+    droid_lkm_devtmpfs: {},
+    droid_lkm_userns: defaults(PARAMS_SCHEMA.userns)
   };
 }
 
 export function readForm(snap: StatusSnapshot, backends: PidBackendMask): ConfigForm {
   const saved = parseSavedConfig(snap.savedConfigText);
   const kmi = selectKmi(snap.kmis, saved.kmi, snap.meta.kmi);
-  const values = defaultValues(backends);
+  const standalone = hasStandaloneMisc(snap.kos, kmi);
+  const specs = specsFor(standalone);
+  const values = defaultValues(backends, standalone);
   const extras: ExtraParam[] = [];
   for (const mod of MODULES) {
-    for (const { key, val, spec } of paramTokens(mod, saved[mod])) {
+    for (const { key, val, spec } of paramTokens(specs, mod, saved[mod])) {
       if (!key || val === undefined) continue;
       if (spec) values[mod][key] = formValue(spec, val);
       else extras.push({ id: extras.length + 1, mod, key, val });
@@ -118,21 +208,39 @@ export function readForm(snap: StatusSnapshot, backends: PidBackendMask): Config
   return { kmi, modules: saved.modules, values, extras };
 }
 
-export function setModule(form: ConfigForm, mod: ModuleName, on: boolean): ConfigForm {
+export function setModule(
+  form: ConfigForm,
+  mod: ModuleName,
+  on: boolean,
+  standalone = false
+): ConfigForm {
   if (on === form.modules.includes(mod)) return form;
   const modules = form.modules.filter((m) => m !== mod);
   if (on) {
-    if (mod === 'droid_lkm') modules.unshift(mod);
-    else modules.push(mod);
-    if (mod === 'droid_lkm_misc' && !modules.includes('droid_lkm')) modules.unshift('droid_lkm');
+    if (mod === 'droid_lkm') {
+      modules.unshift(mod);
+    } else if (mod === 'droid_lkm_misc') {
+      if (!standalone && !modules.includes('droid_lkm')) modules.unshift('droid_lkm');
+      modules.push(mod);
+    } else if (mod === 'droid_lkm_xt' || mod === 'droid_lkm_devtmpfs') {
+      if (!modules.includes('droid_lkm_misc')) modules.push('droid_lkm_misc');
+      modules.push(mod);
+    } else if (mod === 'droid_lkm_userns') {
+      if (!modules.includes('droid_lkm')) modules.unshift('droid_lkm');
+      if (!modules.includes('droid_lkm_misc')) modules.push('droid_lkm_misc');
+      modules.push(mod);
+    } else {
+      modules.push(mod);
+    }
   }
   return { ...form, modules };
 }
 
 export function resetForm(snap: StatusSnapshot, form: ConfigForm, backends: PidBackendMask): ConfigForm {
+  const standalone = hasStandaloneMisc(snap.kos, form.kmi);
   const modules = MODULES.filter((mod) => hasKo(snap.kos, form.kmi, mod));
   const other = form.modules.filter((m) => !modules.some((mod) => mod === m));
-  const values = defaultValues(backends);
+  const values = defaultValues(backends, standalone);
   for (const mod of MODULES) if (!modules.includes(mod)) values[mod] = form.values[mod];
   const extras = form.extras.filter((p) => !modules.includes(p.mod));
   return { ...form, modules: [...modules, ...other], values, extras, cleared: modules };
@@ -163,7 +271,9 @@ export function serializeForm(snap: StatusSnapshot, form: ConfigForm, backends: 
   let text = snap.savedConfigText;
   const saved = parseSavedConfig(text);
   const base = readForm(snap, backends);
-  const defs = defaultValues(backends);
+  const standalone = hasStandaloneMisc(snap.kos, form.kmi);
+  const specs = specsFor(standalone);
+  const defs = defaultValues(backends, standalone);
   if (snap.kmis.length > 1 && form.kmi && saved.kmi !== form.kmi) {
     text = upsertKmiLine(text, form.kmi);
   }
@@ -175,8 +285,10 @@ export function serializeForm(snap: StatusSnapshot, form: ConfigForm, backends: 
   // defaults, bare flags, future keys and even whole third-party modules.
   for (const mod of MODULES) {
     const values = form.values[mod];
-    const tokens = paramTokens(mod, saved[mod]);
-    const changed = new Set(Object.keys(values).filter((k) => values[k] !== base.values[mod][k]));
+    const tokens = paramTokens(specs, mod, saved[mod]);
+    const changed = new Set(
+      Object.keys(values).filter((k) => values[k] !== (base.values[mod][k] ?? defs[mod][k]))
+    );
     if (form.cleared?.includes(mod)) {
       for (const { key, val, spec } of tokens) {
         if (spec && val !== undefined && formValue(spec, val) !== values[key]) changed.add(key);

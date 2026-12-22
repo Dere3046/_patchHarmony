@@ -22,6 +22,8 @@ export const PARAMS_SCHEMA: {
   common: ParamSpec[];
   vendor: ParamSpec[];
   misc: ParamSpec[];
+  miscHost: ParamSpec[];
+  userns: ParamSpec[];
   diag: ParamSpec[];
 } = {
   common: [
@@ -136,6 +138,35 @@ export const PARAMS_SCHEMA: {
       desc: { zh: '启用后模块可能常驻至重启', en: 'May pin the module until reboot' }
     }
   ],
+  miscHost: [
+    {
+      key: 'route',
+      type: 'enum',
+      def: '0',
+      opts: {
+        zh: [['0', '自动'], ['1', '入口写'], ['2', '断点']],
+        en: [['0', 'auto'], ['1', 'text'], ['2', 'kprobe']]
+      },
+      label: { zh: '挂钩路线', en: 'route' },
+      desc: { zh: '供独立扩展复用的挂钩实现策略', en: 'Hook route shared by standalone extensions' }
+    },
+    {
+      key: 'verbose',
+      type: 'bool',
+      def: '0',
+      label: { zh: '详细日志', en: 'verbose' },
+      desc: { zh: '记录扩展宿主符号探测与注册详情', en: 'Log host symbol probes and registrations' }
+    }
+  ],
+  userns: [
+    {
+      key: 'captrace',
+      type: 'bool',
+      def: '0',
+      label: { zh: '权限拒绝追踪', en: 'captrace' },
+      desc: { zh: '记录容器进程被拒绝的 capability 判定', en: 'Log capability checks refused for container tasks' }
+    }
+  ],
   diag: [
     {
       key: 'skip_sysvipc',
@@ -230,11 +261,25 @@ export const I18N = {
     vendorModDesc: '任务查找回退与边界修复',
     miscModLabel: '容器扩展模块',
     miscModDesc: 'devtmpfs、xt_addrtype 和 userns，依赖主模块',
+    miscHostLabel: '扩展宿主模块',
+    miscHostDesc: '为独立扩展提供 khook、类型布局与状态面服务',
+    xtModLabel: '地址类型匹配',
+    xtModDesc: '补齐缺失的 xt_addrtype 匹配，依赖扩展宿主',
+    devtmpfsModLabel: '设备文件系统',
+    devtmpfsModDesc: '注册 devtmpfs 并维护设备节点，依赖扩展宿主',
+    usernsModLabel: '用户命名空间',
+    usernsModDesc: '模拟 userns，依赖主模块与扩展宿主，启用后常驻至重启',
     miscParamsTitle: '容器扩展参数',
+    miscHostParamsTitle: '扩展宿主参数',
+    usernsParamsTitle: '用户命名空间参数',
     missingKo: '此 KMI 无产物，加载时跳过，保留配置',
     emptyMods: '请至少选择一个可用模块',
     miscNeedsMain: '配置已选 droid_lkm_misc 但缺少主模块 droid_lkm，请先修正',
     miscOrderWrong: '配置中 droid_lkm_misc 排在 droid_lkm 之前，依赖主模块先加载',
+    consumerNeedsMisc: '配置已选独立扩展模块但缺少宿主 droid_lkm_misc，请先修正',
+    consumerOrderWrong: '配置中独立扩展模块排在 droid_lkm_misc 之前，需先加载扩展宿主',
+    usernsNeedsMain: '配置已选 droid_lkm_userns 但缺少主模块 droid_lkm，请先修正',
+    usernsOrderWrong: '配置中 droid_lkm_userns 排在 droid_lkm 之前，依赖主模块先加载',
     fixOrderBtn: '修正顺序',
     extraBadChars: '附加参数名不能含空白或等号，参数值不能含空白',
     extraDupKey: '附加参数名与上方已知参数重复，请直接修改对应开关',
@@ -419,11 +464,25 @@ export const I18N = {
     vendorModDesc: 'Vendor task lookup and bounds fix',
     miscModLabel: 'droid_lkm_misc',
     miscModDesc: 'devtmpfs, xt_addrtype and userns. Requires the main module.',
+    miscHostLabel: 'droid_lkm_misc',
+    miscHostDesc: 'Service host (khook, type layout and status) for standalone extensions.',
+    xtModLabel: 'droid_lkm_xt',
+    xtModDesc: 'Ported xt_addrtype matches. Requires droid_lkm_misc.',
+    devtmpfsModLabel: 'droid_lkm_devtmpfs',
+    devtmpfsModDesc: 'Ported devtmpfs filesystem and device nodes. Requires droid_lkm_misc.',
+    usernsModLabel: 'droid_lkm_userns',
+    usernsModDesc: 'Fake user namespaces. Requires droid_lkm and droid_lkm_misc; pins until reboot.',
     miscParamsTitle: 'Container extensions',
+    miscHostParamsTitle: 'Extension host parameters',
+    usernsParamsTitle: 'User namespace parameters',
     missingKo: 'Absent for this KMI. Skipped on load; settings retained.',
     emptyMods: 'Select at least one available module',
     miscNeedsMain: 'droid_lkm_misc is selected without droid_lkm; fix dependencies before saving or loading',
     miscOrderWrong: 'droid_lkm_misc appears before droid_lkm; main module must load first',
+    consumerNeedsMisc: 'A standalone extension is selected without droid_lkm_misc; fix dependencies before saving or loading',
+    consumerOrderWrong: 'A standalone extension appears before droid_lkm_misc; host must load first',
+    usernsNeedsMain: 'droid_lkm_userns is selected without droid_lkm; fix dependencies before saving or loading',
+    usernsOrderWrong: 'droid_lkm_userns appears before droid_lkm; main module must load first',
     fixOrderBtn: 'Fix order',
     extraBadChars: 'Extra parameter keys cannot contain spaces or =, and values cannot contain spaces',
     extraDupKey: 'Extra parameter duplicates a known option above; edit that control directly',

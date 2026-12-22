@@ -189,3 +189,74 @@ test('unloadedSelectedModules tracks incremental vendor/misc loads per KMI', () 
   assert.deepEqual(unloadedSelectedModules(s, kmi, ['droid_lkm', 'droid_lkm_vendor']), []);
   assert.deepEqual(unloadedSelectedModules({ ...s, miscLoaded: true }, kmi, ['droid_lkm', 'droid_lkm_vendor', misc]), []);
 });
+
+test('standalone misc mode round-trips host/userns params, enforces dependency order, and tracks incremental loads', () => {
+  const saSnap = (config, mods = []) =>
+    parseStatusOutput([
+      '###PHDROID:meta###', `kmi=${kmi}`,
+      '###PHDROID:kmis###', old, kmi,
+      '###PHDROID:kos###', `${old}/droid_lkm.ko`,
+      `${kmi}/droid_lkm.ko`, `${kmi}/droid_lkm_vendor.ko`, `${kmi}/${misc}.ko`,
+      `${kmi}/droid_lkm_xt.ko`, `${kmi}/droid_lkm_devtmpfs.ko`, `${kmi}/droid_lkm_userns.ko`,
+      '###PHDROID:modules###', ...mods,
+      '###PHDROID:config###', config
+    ].join('\n'));
+
+  const input = [
+    `kmi=${kmi}`,
+    'modules=droid_lkm droid_lkm_vendor droid_lkm_misc droid_lkm_xt droid_lkm_devtmpfs droid_lkm_userns',
+    'droid_lkm_misc=route=2 verbose=1',
+    'droid_lkm_userns=captrace=1'
+  ].join('\n');
+  const s = saSnap(input, [
+    'droid_lkm 819200 2 - Live 0x0',
+    'droid_lkm_misc 512000 1 - Live 0x0',
+    'droid_lkm_xt 98304 0 - Live 0x0'
+  ]);
+  const form = readForm(s, 'main');
+  assert.deepEqual(form.values.droid_lkm_misc, { route: '2', verbose: '1' });
+  assert.deepEqual(form.values.droid_lkm_userns, { captrace: '1' });
+  assert.equal(serializeForm(s, form, 'main'), input);
+  form.values.droid_lkm_userns.captrace = '0';
+  assert.equal(serializeForm(s, form, 'main'), input.replace('droid_lkm_userns=captrace=1', 'droid_lkm_userns='));
+  assert.deepEqual(
+    unloadedSelectedModules(s, kmi, form.modules),
+    ['droid_lkm_vendor', 'droid_lkm_devtmpfs', 'droid_lkm_userns']
+  );
+
+  // Pure-host misc without main is valid in standalone mode
+  assert.equal(miscOrderError(['droid_lkm_misc'], true), null);
+  assert.equal(miscOrderError(['droid_lkm_misc', 'droid_lkm_xt'], true), null);
+
+  // Missing host / wrong host order / missing main for userns
+  assert.equal(miscOrderError(['addon', 'droid_lkm_xt'], true), 'missing-misc');
+  assert.deepEqual(
+    fixMiscOrder({ ...form, modules: ['addon', 'droid_lkm_xt'] }, true).modules,
+    ['addon', 'droid_lkm_misc', 'droid_lkm_xt']
+  );
+  assert.equal(miscOrderError(['droid_lkm_xt', 'droid_lkm_misc'], true), 'misc-after-consumer');
+  assert.deepEqual(
+    fixMiscOrder({ ...form, modules: ['droid_lkm_xt', 'droid_lkm_misc'] }, true).modules,
+    ['droid_lkm_misc', 'droid_lkm_xt']
+  );
+  assert.equal(miscOrderError(['droid_lkm_misc', 'droid_lkm_userns'], true), 'userns-missing-main');
+  assert.deepEqual(
+    fixMiscOrder({ ...form, modules: ['droid_lkm_misc', 'droid_lkm_userns'] }, true).modules,
+    ['droid_lkm', 'droid_lkm_misc', 'droid_lkm_userns']
+  );
+  assert.equal(miscOrderError(['droid_lkm_misc', 'droid_lkm_userns', 'droid_lkm'], true), 'main-after-userns');
+  assert.deepEqual(
+    fixMiscOrder({ ...form, modules: ['droid_lkm_misc', 'droid_lkm_userns', 'droid_lkm'] }, true).modules,
+    ['droid_lkm', 'droid_lkm_misc', 'droid_lkm_userns']
+  );
+
+  // setModule pulls only required dependencies in standalone mode
+  const base = { ...form, modules: [] };
+  assert.deepEqual(setModule(base, 'droid_lkm_xt', true, true).modules, ['droid_lkm_misc', 'droid_lkm_xt']);
+  assert.deepEqual(setModule(base, 'droid_lkm_userns', true, true).modules, ['droid_lkm', 'droid_lkm_misc', 'droid_lkm_userns']);
+
+  // Duplicate known check matches standalone schemas
+  assert.equal(extraParamError([{ id: 1, mod: 'droid_lkm_misc', key: 'route', val: '2' }], true), 'duplicate-known');
+  assert.equal(extraParamError([{ id: 1, mod: 'droid_lkm_userns', key: 'captrace', val: '1' }], true), 'duplicate-known');
+  assert.equal(extraParamError([{ id: 1, mod: 'droid_lkm_xt', key: 'verbose', val: '1' }], true), null);
+});

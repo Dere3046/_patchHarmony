@@ -18,7 +18,8 @@ export interface FlavorCapabilities {
 }
 
 export type ParamType = 'bool' | 'enum' | 'str' | 'num';
-export type ModuleName = 'droid_lkm' | 'droid_lkm_vendor' | 'droid_lkm_misc';
+export type StandaloneMiscModuleName = 'droid_lkm_xt' | 'droid_lkm_devtmpfs' | 'droid_lkm_userns';
+export type ModuleName = 'droid_lkm' | 'droid_lkm_vendor' | 'droid_lkm_misc' | StandaloneMiscModuleName;
 
 export interface ParamSpec {
   key: string;
@@ -91,6 +92,7 @@ interface MiscRow {
 
 export interface MiscStatus {
   module?: MiscRow;
+  service?: MiscRow;
   devtmpfs?: MiscRow;
   xt?: MiscRow;
   userns?: MiscRow;
@@ -139,6 +141,9 @@ export interface StatusSnapshot {
   loaded: boolean;
   vendorLoaded: boolean;
   miscLoaded: boolean;
+  xtLoaded: boolean;
+  devtmpfsLoaded: boolean;
+  usernsLoaded: boolean;
   refs?: Partial<Record<ModuleName, number>>;
   misc: MiscStatus;
   ghostStats?: Record<string, string>;
@@ -155,5 +160,8 @@ export interface SavedConfigMap {
   droid_lkm: string;
   droid_lkm_vendor: string;
   droid_lkm_misc: string;
+  droid_lkm_xt: string;
+  droid_lkm_devtmpfs: string;
+  droid_lkm_userns: string;
   raw: Record<string, string>;
 }

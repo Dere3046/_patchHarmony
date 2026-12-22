@@ -12,6 +12,7 @@ import type {
   PidBackendMask,
   RuntimeInfo,
   SavedConfigMap,
+  StandaloneMiscModuleName,
   StatusSnapshot
 } from '../types';
 
@@ -52,17 +53,35 @@ export function parseSavedConfig(text: string): SavedConfigMap {
     droid_lkm: raw.droid_lkm || '',
     droid_lkm_vendor: raw.droid_lkm_vendor || '',
     droid_lkm_misc: raw.droid_lkm_misc || '',
+    droid_lkm_xt: raw.droid_lkm_xt || '',
+    droid_lkm_devtmpfs: raw.droid_lkm_devtmpfs || '',
+    droid_lkm_userns: raw.droid_lkm_userns || '',
     raw
   };
 }
 
-export const MODULES: ModuleName[] = ['droid_lkm', 'droid_lkm_vendor', 'droid_lkm_misc'];
+export const STANDALONE_MISC_MODULES: StandaloneMiscModuleName[] = [
+  'droid_lkm_xt',
+  'droid_lkm_devtmpfs',
+  'droid_lkm_userns'
+];
+
+export const MODULES: ModuleName[] = [
+  'droid_lkm',
+  'droid_lkm_vendor',
+  'droid_lkm_misc',
+  ...STANDALONE_MISC_MODULES
+];
 
 export function hasKo(kos: string[], kmi: string, mod: ModuleName): boolean {
   // Legacy snapshots only carried basenames. Never union multiple KMI directories.
   return kos.some((path) => path.includes('/'))
     ? kos.includes(`${kmi}/${mod}.ko`)
     : kos.includes(`${mod}.ko`);
+}
+
+export function hasStandaloneMisc(kos: string[], kmi: string): boolean {
+  return STANDALONE_MISC_MODULES.some((mod) => hasKo(kos, kmi, mod));
 }
 
 export function selectKmi(kmis: string[], saved: string, detected: string): string {
@@ -267,7 +286,7 @@ export function parseMiscStatus(lines: string[]): MiscStatus {
   for (const line of lines) {
     // Names can contain spaces; "userns mount owner" isn't a userns state.
     const match = line.trim().match(
-      /^(module|xt|devtmpfs|userns(?: objects| cleanup| selftest| residency)?)\s+(ready|off|unsupported|released|resident|releasable|failed|skipped|degraded|pinned)(?:\s+(.*))?$/
+      /^(module|service|xt|devtmpfs|userns(?: objects| cleanup| selftest| residency)?)\s+(ready|off|unsupported|released|resident|releasable|failed|skipped|degraded|pinned)(?:\s+(.*))?$/
     );
     if (!match) continue;
     const [, name, state, detail = ''] = match;
@@ -282,6 +301,7 @@ export function parseMiscStatus(lines: string[]): MiscStatus {
         break;
       }
       case 'module':
+      case 'service':
       case 'xt':
       case 'userns':
         out[name] = row;
@@ -354,6 +374,9 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
   const loaded = modLines.some((l) => /^droid_lkm\s/.test(l));
   const vendorLoaded = modLines.some((l) => /^droid_lkm_vendor\s/.test(l));
   const miscLoaded = modLines.some((l) => /^droid_lkm_misc\s/.test(l));
+  const xtLoaded = modLines.some((l) => /^droid_lkm_xt\s/.test(l));
+  const devtmpfsLoaded = modLines.some((l) => /^droid_lkm_devtmpfs\s/.test(l));
+  const usernsLoaded = modLines.some((l) => /^droid_lkm_userns\s/.test(l));
   const activeVendorParams = parseSysParams((sections.params_droid_lkm_vendor || []).join('\n'));
   let configText = (sections.config || []).join('\n').replace(/\n$/, '');
   const saved = parseSavedConfig(configText);
@@ -400,6 +423,9 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
     loaded,
     vendorLoaded,
     miscLoaded,
+    xtLoaded,
+    devtmpfsLoaded,
+    usernsLoaded,
     refs,
     misc: parseMiscStatus(sections.misc || []),
     ghostStats: vendorStats(activeVendorParams.ghost_stats),

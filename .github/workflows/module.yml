@@ -1,10 +1,18 @@
 name: Module zip
 on:
   workflow_dispatch:
+    inputs:
+      misc_standalone:
+        description: 'Build optional misc features as standalone modules (DROID_LKM_MISC_STANDALONE=1)'
+        type: boolean
+        default: true
   push:
     tags:
       - 'v*'
       - '[0-9]*'
+
+env:
+  DROID_LKM_MISC_STANDALONE: ${{ format('{0}', inputs.misc_standalone) == 'false' && '0' || '1' }}
 
 jobs:
   build:
@@ -50,15 +58,19 @@ jobs:
           fi
 
       - name: Relocation audit
-        run: make VER=${{ matrix.target.kmi }} audit-ko
+        run: |
+          extra=""
+          if [ "${{ matrix.variant }}" = "native" ]; then
+            extra="DROID_LKM_NATIVE_PID=1"
+          elif [ "${{ matrix.variant }}" = "both" ]; then
+            extra="DROID_LKM_PID_BOTH=1"
+          fi
+          make VER=${{ matrix.target.kmi }} $extra audit-ko
 
       - uses: actions/upload-artifact@v4
         with:
           name: droid_lkm-${{ matrix.variant }}-${{ matrix.target.kmi }}
-          path: |
-            out/${{ matrix.target.kmi }}/droid_lkm.ko
-            out/${{ matrix.target.kmi }}/droid_lkm_vendor.ko
-            out/${{ matrix.target.kmi }}/droid_lkm_misc.ko
+          path: out/${{ matrix.target.kmi }}/droid_lkm*.ko
           if-no-files-found: error
 
   package:
@@ -128,6 +140,32 @@ jobs:
           fi
           gradle --no-daemon packageAllFlavors $args
           ls -lh build/dist
+          python3 - "$ver" "${DROID_LKM_MISC_STANDALONE}" <<'PY'
+          import json, sys, zipfile
+          ver, standalone = sys.argv[1], sys.argv[2] == "1"
+          zips = [
+              f"build/dist/phDroid-{ver}.zip",
+              f"build/dist/phDroid-{ver}-native.zip",
+              f"build/dist/phDroid-{ver}-main-native.zip",
+          ]
+          misc_kmis = ["android13-5.15", "android14-5.15", "android14-6.1", "android15-6.6", "android16-6.12"]
+          sa_mods = ["droid_lkm_xt.ko", "droid_lkm_devtmpfs.ko", "droid_lkm_userns.ko"]
+          for zp in zips:
+              with zipfile.ZipFile(zp) as zf:
+                  names = set(zf.namelist())
+                  for kmi in misc_kmis:
+                      assert f"bin/{kmi}/droid_lkm_misc.ko" in names, f"missing misc in {zp} {kmi}"
+                      mf = json.loads(zf.read(f"bin/{kmi}/manifest.json"))
+                      mfiles = {m["file"] for m in mf["modules"]}
+                      assert "droid_lkm_misc.ko" in mfiles, f"manifest missing misc in {zp} {kmi}"
+                      for mod in sa_mods:
+                          if standalone:
+                              assert f"bin/{kmi}/{mod}" in names, f"missing {mod} in {zp} {kmi}"
+                              assert mod in mfiles, f"manifest missing {mod} in {zp} {kmi}"
+                          else:
+                              assert f"bin/{kmi}/{mod}" not in names, f"unexpected {mod} in monolithic {zp} {kmi}"
+              print(f"VERIFIED {zp} (standalone={standalone})")
+          PY
           echo "standard=build/dist/phDroid-${ver}.zip" >> "$GITHUB_OUTPUT"
           echo "native=build/dist/phDroid-${ver}-native.zip" >> "$GITHUB_OUTPUT"
           echo "main_native=build/dist/phDroid-${ver}-main-native.zip" >> "$GITHUB_OUTPUT"

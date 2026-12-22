@@ -27,19 +27,62 @@ detect_modules() {
     local mods=""
     local f name
 
-    for f in "$MODDIR"/bin/*/droid_lkm.ko; do
-        [ -f "$f" ] && mods="droid_lkm"
-        break
+    for name in droid_lkm droid_lkm_vendor droid_lkm_misc droid_lkm_xt droid_lkm_devtmpfs droid_lkm_userns; do
+        for f in "$MODDIR"/bin/*/"$name.ko"; do
+            if [ -f "$f" ]; then
+                mods="${mods:+$mods }$name"
+                break
+            fi
+        done
     done
     for f in "$MODDIR"/bin/*/*.ko; do
         [ -f "$f" ] || continue
         name=${f##*/}
         name=${name%.ko}
-        [ "$name" = "droid_lkm" ] && continue
         case " $mods " in *" $name "*) continue ;; esac
         mods="${mods:+$mods }$name"
     done
     printf '%s\n' "$mods"
+}
+
+is_optional_mod() {
+    case "$1" in
+        droid_lkm_vendor|droid_lkm_misc|droid_lkm_xt|droid_lkm_devtmpfs|droid_lkm_userns) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_misc_mod() {
+    case "$1" in
+        droid_lkm_misc|droid_lkm_xt|droid_lkm_devtmpfs|droid_lkm_userns) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+sanitize_misc_params() {
+    local ko_dir=$1
+    local params=$2
+    local out="" tok key
+    local drop_xt=0 drop_devtmpfs=0 drop_userns=0
+
+    [ -f "$ko_dir/droid_lkm_xt.ko" ] && drop_xt=1
+    [ -f "$ko_dir/droid_lkm_devtmpfs.ko" ] && drop_devtmpfs=1
+    [ -f "$ko_dir/droid_lkm_userns.ko" ] && drop_userns=1
+    if [ "$drop_xt" -eq 0 ] && [ "$drop_devtmpfs" -eq 0 ] && [ "$drop_userns" -eq 0 ]; then
+        printf '%s\n' "$params"
+        return 0
+    fi
+    for tok in $params; do
+        key=${tok%%=*}
+        [ "$drop_xt" -eq 1 ] && [ "$key" = "xt" ] && continue
+        [ "$drop_devtmpfs" -eq 1 ] && [ "$key" = "devtmpfs" ] && continue
+        if [ "$drop_userns" -eq 1 ]; then
+            [ "$key" = "userns" ] && continue
+            [ "$key" = "captrace" ] && continue
+        fi
+        out="${out:+$out }$tok"
+    done
+    printf '%s\n' "$out"
 }
 
 has_modules() {
@@ -169,7 +212,7 @@ install_with_conf() {
             return 1
         fi
         if [ "$rc" -ne 0 ]; then
-            if [ "$m" = "droid_lkm_vendor" ] || [ "$m" = "droid_lkm_misc" ]; then
+            if is_optional_mod "$m"; then
                 log "[$mode] skip optional $m.ko absent"
                 continue
             fi
@@ -178,14 +221,15 @@ install_with_conf() {
             return 1
         fi
         params=$(sanitize_params "$m" "$(conf_get "$m" "$cfg")")
+        [ "$m" = "droid_lkm_misc" ] && params=$(sanitize_misc_params "${ko%/*}" "$params")
         out=$(insmod "$ko" $params 2>&1)
         rc=$?
         log "[$mode] insmod $m (${ko##*/bin/}) params=[$params] rc=$rc${out:+ out=$out}"
         [ -n "$out" ] && printf '%s\n' "$out"
         if [ "$rc" -ne 0 ]; then
-            if [ "$m" = "droid_lkm_misc" ]; then
+            if is_misc_mod "$m"; then
                 misc_rc=$rc
-                log "[$mode] droid_lkm_misc failed (rc=$rc), skipped"
+                log "[$mode] $m failed (rc=$rc), skipped"
                 continue
             fi
             return "$rc"

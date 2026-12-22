@@ -3,8 +3,16 @@
  * Copyright (C) 2026 dere3046
  */
 
-import { extraParamError, fixMiscOrder, miscOrderError, setModule, type ConfigForm } from '../api/config';
-import { hasKo, MODULES } from '../api/parser';
+import {
+  extraParamError,
+  fixMiscOrder,
+  isModuleLoaded,
+  miscOrderError,
+  setModule,
+  type ConfigForm,
+  type MiscOrderIssue
+} from '../api/config';
+import { hasKo, hasStandaloneMisc, MODULES, STANDALONE_MISC_MODULES } from '../api/parser';
 import { getLangStrings, PARAMS_SCHEMA } from '../i18n';
 import type { Lang, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
 import { CloseIcon } from './Icons';
@@ -47,16 +55,36 @@ export function ParamsPage({
   const { kmi: selectedKmi, modules, extras: extraParams, values } = form;
   const formMain = values.droid_lkm;
   const available = (mod: ModuleName) => hasKo(snapshot.kos, selectedKmi, mod);
+  const standaloneMisc = hasStandaloneMisc(snapshot.kos, selectedKmi);
   const availCount = MODULES.filter(available).length;
   const availText = zh ? `${availCount} 个可用模块` : `${availCount} available`;
   const multiKmi = snapshot.kmis.length > 1;
   const hasSelection = MODULES.some((mod) => available(mod) && modules.includes(mod));
   const loadedBadge = (loaded: boolean) =>
     loaded && <span className="chip chip-info">{dict.badges.loaded}</span>;
-  const orderIssue = miscOrderError(modules);
-  const extraIssue = extraParamError(extraParams);
-  const mainPinnedByMisc = modules.includes('droid_lkm_misc') && !orderIssue;
+  const orderIssue = miscOrderError(modules, standaloneMisc);
+  const extraIssue = extraParamError(extraParams, standaloneMisc);
+  const mainPinned = (standaloneMisc
+    ? modules.includes('droid_lkm_userns')
+    : modules.includes('droid_lkm_misc')) && !orderIssue;
+  const miscPinned = standaloneMisc && STANDALONE_MISC_MODULES.some((m) => modules.includes(m)) && !orderIssue;
   const canSubmit = hasSelection && !orderIssue && !extraIssue;
+  const orderIssueText = (issue: Exclude<MiscOrderIssue, null>) => {
+    switch (issue) {
+      case 'missing-main':
+        return dict.miscNeedsMain;
+      case 'main-after-misc':
+        return dict.miscOrderWrong;
+      case 'missing-misc':
+        return dict.consumerNeedsMisc;
+      case 'misc-after-consumer':
+        return dict.consumerOrderWrong;
+      case 'userns-missing-main':
+        return dict.usernsNeedsMain;
+      case 'main-after-userns':
+        return dict.usernsOrderWrong;
+    }
+  };
   const onSelectKmi = (kmi: string) => onChange({ ...form, kmi });
   const changeParam = (mod: ModuleName) => (key: string, val: string) => {
     const next = { ...values[mod], [key]: val };
@@ -191,8 +219,8 @@ export function ParamsPage({
           </div>
           <MduiSwitch
             checked={modules.includes('droid_lkm')}
-            disabled={busy || !available('droid_lkm') || mainPinnedByMisc}
-            onChange={(on) => onChange(setModule(form, 'droid_lkm', on))}
+            disabled={busy || !available('droid_lkm') || mainPinned}
+            onChange={(on) => onChange(setModule(form, 'droid_lkm', on, standaloneMisc))}
           />
         </div>
         {(['droid_lkm_vendor', 'droid_lkm_misc'] as const).map((mod) => {
@@ -201,21 +229,65 @@ export function ParamsPage({
             <div className="row" key={mod}>
               <div className="row-info">
                 <div className="row-label">
-                  {misc ? dict.miscModLabel : dict.vendorModLabel}
+                  {misc ? (standaloneMisc ? dict.miscHostLabel : dict.miscModLabel) : dict.vendorModLabel}
                   {loadedBadge(misc ? snapshot.miscLoaded : snapshot.vendorLoaded)}
                 </div>
                 <div className="row-desc">
-                  {!available(mod) ? dict.missingKo : misc ? dict.miscModDesc : dict.vendorModDesc}
+                  {!available(mod)
+                    ? dict.missingKo
+                    : misc
+                      ? standaloneMisc
+                        ? dict.miscHostDesc
+                        : dict.miscModDesc
+                      : dict.vendorModDesc}
                 </div>
               </div>
               <MduiSwitch
                 checked={modules.includes(mod)}
-                disabled={busy || !available(mod) || (misc && !available('droid_lkm'))}
-                onChange={(on) => onChange(setModule(form, mod, on))}
+                disabled={
+                  busy ||
+                  !available(mod) ||
+                  (misc && !standaloneMisc && !available('droid_lkm')) ||
+                  (misc && miscPinned)
+                }
+                onChange={(on) => onChange(setModule(form, mod, on, standaloneMisc))}
               />
             </div>
           );
         })}
+        {standaloneMisc &&
+          STANDALONE_MISC_MODULES.map((mod) => {
+            const label =
+              mod === 'droid_lkm_xt'
+                ? dict.xtModLabel
+                : mod === 'droid_lkm_devtmpfs'
+                  ? dict.devtmpfsModLabel
+                  : dict.usernsModLabel;
+            const desc =
+              mod === 'droid_lkm_xt'
+                ? dict.xtModDesc
+                : mod === 'droid_lkm_devtmpfs'
+                  ? dict.devtmpfsModDesc
+                  : dict.usernsModDesc;
+            const depsAvailable =
+              available('droid_lkm_misc') && (mod !== 'droid_lkm_userns' || available('droid_lkm'));
+            return (
+              <div className="row" key={mod}>
+                <div className="row-info">
+                  <div className="row-label">
+                    {label}
+                    {loadedBadge(isModuleLoaded(snapshot, mod))}
+                  </div>
+                  <div className="row-desc">{!available(mod) ? dict.missingKo : desc}</div>
+                </div>
+                <MduiSwitch
+                  checked={modules.includes(mod)}
+                  disabled={busy || !available(mod) || !depsAvailable}
+                  onChange={(on) => onChange(setModule(form, mod, on, standaloneMisc))}
+                />
+              </div>
+            );
+          })}
       </div>
 
       <div className="card">
@@ -237,9 +309,23 @@ export function ParamsPage({
       {available('droid_lkm_misc') && (
         <div className="card">
           <div className="card-title">
-            <span>{dict.miscParamsTitle}</span>
+            <span>{standaloneMisc ? dict.miscHostParamsTitle : dict.miscParamsTitle}</span>
           </div>
-          {renderGroup(PARAMS_SCHEMA.misc, values.droid_lkm_misc, {}, changeParam('droid_lkm_misc'))}
+          {renderGroup(
+            standaloneMisc ? PARAMS_SCHEMA.miscHost : PARAMS_SCHEMA.misc,
+            values.droid_lkm_misc,
+            {},
+            changeParam('droid_lkm_misc')
+          )}
+        </div>
+      )}
+
+      {standaloneMisc && available('droid_lkm_userns') && (
+        <div className="card">
+          <div className="card-title">
+            <span>{dict.usernsParamsTitle}</span>
+          </div>
+          {renderGroup(PARAMS_SCHEMA.userns, values.droid_lkm_userns, {}, changeParam('droid_lkm_userns'))}
         </div>
       )}
 
@@ -309,11 +395,13 @@ export function ParamsPage({
         {orderIssue && (
           <div className="row" style={{ flexWrap: 'wrap', gap: '8px' }}>
             <div className="row-info">
-              <div className="row-desc">
-                {orderIssue === 'missing-main' ? dict.miscNeedsMain : dict.miscOrderWrong}
-              </div>
+              <div className="row-desc">{orderIssueText(orderIssue)}</div>
             </div>
-            <mdui-button variant="tonal" disabled={busy} onClick={() => onChange(fixMiscOrder(form))}>
+            <mdui-button
+              variant="tonal"
+              disabled={busy}
+              onClick={() => onChange(fixMiscOrder(form, standaloneMisc))}
+            >
               {dict.fixOrderBtn}
             </mdui-button>
           </div>

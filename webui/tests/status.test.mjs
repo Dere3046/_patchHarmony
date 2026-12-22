@@ -100,3 +100,35 @@ test('legacy devtmpfs number is only a startup snapshot; missing evidence stays 
   assert.equal(s.ghostStats, undefined);
   assert.equal(s.ddlStats, undefined);
 });
+
+test('standalone misc modules populate loaded flags, refs and service status row', () => {
+  const s = parseStatusOutput([
+    '###PHDROID:modules###',
+    'droid_lkm 900000 1 - Live 0x0',
+    'droid_lkm_misc 500000 3 - Live 0x0',
+    'droid_lkm_xt 98304 0 - Live 0x0',
+    'droid_lkm_devtmpfs 131072 1 - Live 0x0',
+    'droid_lkm_userns 262144 1 - Live 0x0',
+    '###PHDROID:misc###',
+    'module                   ready          droid_lkm_misc abi 1',
+    'service                  ready          khook + ti host (standalone consumers)',
+    'xt                       ready          xt_register_matches available',
+    'devtmpfs                 ready          65 nodes, fs registered, initial=65',
+    'userns                   ready          unshare clone'
+  ].join('\n'));
+  assert.equal(s.miscLoaded, true);
+  assert.equal(s.xtLoaded, true);
+  assert.equal(s.devtmpfsLoaded, true);
+  assert.equal(s.usernsLoaded, true);
+  assert.deepEqual(s.refs, {
+    droid_lkm: 1,
+    droid_lkm_misc: 3,
+    droid_lkm_xt: 0,
+    droid_lkm_devtmpfs: 1,
+    droid_lkm_userns: 1
+  });
+  assert.deepEqual(s.misc.service, {
+    state: 'ready',
+    detail: 'khook + ti host (standalone consumers)'
+  });
+});

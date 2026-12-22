@@ -3,8 +3,15 @@
  * Copyright (C) 2026 dere3046
  */
 
-import { miscOrderError } from '../api/config';
-import { hasKo, parseSavedConfig, selectKmi } from '../api/parser';
+import { isModuleLoaded, miscOrderError, type MiscOrderIssue } from '../api/config';
+import {
+  hasKo,
+  hasStandaloneMisc,
+  MODULES,
+  parseSavedConfig,
+  selectKmi,
+  STANDALONE_MISC_MODULES
+} from '../api/parser';
 import { getLangStrings, isLayoutOkState } from '../i18n';
 import type { Lang, StatusSnapshot } from '../types';
 import { HoldButton } from './HoldButton';
@@ -106,10 +113,36 @@ export function OverviewPage({
   if (snapshot.miscLoaded) {
     loadedMods.push({ mod: 'droid_lkm_misc' });
   }
+  for (const mod of STANDALONE_MISC_MODULES) {
+    if (isModuleLoaded(snapshot, mod)) {
+      loadedMods.push({ mod });
+    }
+  }
 
   const parsedSaved = parseSavedConfig(snapshot.savedConfigText);
-  const savedOrderIssue = miscOrderError(parsedSaved.modules);
   const activeKmi = selectKmi(snapshot.kmis, parsedSaved.kmi, snapshot.meta.kmi);
+  const savedStandaloneMisc = hasStandaloneMisc(snapshot.kos, activeKmi);
+  const savedOrderIssue = miscOrderError(parsedSaved.modules, savedStandaloneMisc);
+  const savedOrderIssueText = (issue: Exclude<MiscOrderIssue, null>) => {
+    switch (issue) {
+      case 'missing-main':
+        return dict.miscNeedsMain;
+      case 'main-after-misc':
+        return dict.miscOrderWrong;
+      case 'missing-misc':
+        return dict.consumerNeedsMisc;
+      case 'misc-after-consumer':
+        return dict.consumerOrderWrong;
+      case 'userns-missing-main':
+        return dict.usernsNeedsMain;
+      case 'main-after-userns':
+        return dict.usernsOrderWrong;
+    }
+  };
+  const anyModLoaded = MODULES.some((m) => isModuleLoaded(snapshot, m));
+  const miscStandaloneLive = savedStandaloneMisc || Boolean(snapshot.misc.service);
+  const miscFeatState = (row?: { state: string }, loaded?: boolean) =>
+    row?.state ?? (miscStandaloneLive ? (loaded ? 'loaded' : 'off') : '?');
   const displayKmi = snapshot.meta.kmi || parsedSaved.kmi || snapshot.kmis[0] || 'unknown';
   const savedPills: { mod: string; val: string }[] = [];
   parsedSaved.modules.forEach((m) => {
@@ -282,13 +315,16 @@ export function OverviewPage({
             ? { text: dict.badges.loaded, cls: 'chip-ok' }
             : { text: dict.badges.unloaded, cls: 'chip-muted' }
         },
-        ...(hasKo(snapshot.kos, activeKmi, 'droid_lkm_misc') || snapshot.miscLoaded
+        ...(hasKo(snapshot.kos, activeKmi, 'droid_lkm_misc') ||
+          snapshot.miscLoaded ||
+          STANDALONE_MISC_MODULES.some((m) => isModuleLoaded(snapshot, m))
           ? [
               {
                 title: dict.subsystems.misc,
                 sub: snapshot.miscLoaded
-                  ? `xt=${snapshot.misc.xt?.state ?? '?'} · devtmpfs=${snapshot.misc.devtmpfs?.state ?? '?'} · userns=${snapshot.misc.userns?.state ?? '?'}`
-                  : parsedSaved.modules.includes('droid_lkm_misc')
+                  ? `xt=${miscFeatState(snapshot.misc.xt, snapshot.xtLoaded)} · devtmpfs=${miscFeatState(snapshot.misc.devtmpfs, snapshot.devtmpfsLoaded)} · userns=${miscFeatState(snapshot.misc.userns, snapshot.usernsLoaded)}`
+                  : parsedSaved.modules.includes('droid_lkm_misc') ||
+                      STANDALONE_MISC_MODULES.some((m) => parsedSaved.modules.includes(m))
                     ? zh
                       ? '配置已启用，尚未加载'
                       : 'enabled in config, not loaded'
@@ -407,9 +443,7 @@ export function OverviewPage({
                 : !kmiConfirmed
                   ? dict.manualDescNeedKmi
                   : savedOrderIssue
-                    ? savedOrderIssue === 'missing-main'
-                      ? dict.miscNeedsMain
-                      : dict.miscOrderWrong
+                    ? savedOrderIssueText(savedOrderIssue)
                     : snapshot.loaded && pendingLoadMods.length > 0
                       ? `${dict.manualDescPending}${pendingLoadMods.join(' ')}`
                       : snapshot.loaded
@@ -429,7 +463,7 @@ export function OverviewPage({
               pendingLoadMods.length === 0
             }
             busy={busy}
-            done={(snapshot.loaded || snapshot.vendorLoaded || snapshot.miscLoaded) && pendingLoadMods.length === 0}
+            done={anyModLoaded && pendingLoadMods.length === 0}
             pulseKey={installPulse}
             onConfirm={onInstallNow}
             onShortTap={onShortTapInstall}

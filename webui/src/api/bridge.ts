@@ -151,7 +151,7 @@ export async function fetchStatus(): Promise<StatusSnapshot> {
     'echo "###PHDROID:kos###"',
     'for f in "$MODDIR"/bin/*/*.ko; do [ -f "$f" ] && printf "%s\\n" "${f#"$MODDIR"/bin/}"; done',
     'echo "###PHDROID:modules###"',
-    'grep -E "^droid_lkm(_vendor|_misc)? " /proc/modules 2>/dev/null || true',
+    'grep -E "^droid_lkm(_vendor|_misc|_xt|_devtmpfs|_userns)? " /proc/modules 2>/dev/null || true',
     'echo "###PHDROID:config###"',
     '[ -f "$CFG" ] && cat "$CFG"',
     'echo',
