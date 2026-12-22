@@ -57,11 +57,15 @@ struct droid_lkm_misc_api {
 	struct module *provider;
 
 	/*
-	 * Lifecycle: pairs with droid_lkm_misc_api_acquire().
-	 * Returns true if a consumer ref was detached; caller MUST call
-	 * module_put(api->provider) after this function returns.
+	 * Lifecycle: pairs with droid_lkm_misc_api_v1().
+	 *   - bind(): claims feat_mask for owner (promotes the pin taken by
+	 *     droid_lkm_misc_api_v1() into a consumer ref).
+	 *   - unbind(): tears down owner's hooks & status slots; returns true
+	 *     if safe to drop api->provider via module_put() after returning,
+	 *     or false if unremovable hooks remain and provider must stay pinned.
 	 */
-	bool (*release)(struct module *owner);
+	int (*bind)(struct module *owner, u32 feat_mask);
+	bool (*unbind)(struct module *owner);
 
 	/* Symbol lookup (backed by droid_lkm_misc's ds_compat_sym). */
 	unsigned long (*sym)(const char *name);
@@ -107,16 +111,13 @@ struct droid_lkm_misc_api {
 };
 
 /*
- * Non-exported entry points in droid_lkm_misc.ko resolved by standalone
- * consumers via KallRecon:
- *   - droid_lkm_misc_api_pin(): non-sleeping, invoked inside rcu_read_lock()
- *     to pin droid_lkm_misc.ko before calling acquire().
- *   - droid_lkm_misc_api_acquire(): registers consumer and returns the service
- *     table (or ERR_PTR(-errno) on failure).
+ * Single non-exported versioned entry point in droid_lkm_misc.ko resolved by
+ * standalone consumers via KallRecon ("droid_lkm_misc:droid_lkm_misc_api_v1")
+ * inside rcu_read_lock(). Non-sleeping: pins droid_lkm_misc via
+ * try_module_get(THIS_MODULE) and returns the service table (or NULL if not
+ * ready/unloading). Caller validates the table before invoking api->bind(),
+ * or drops api->provider with module_put() on bind/validation failure.
  */
-struct module *droid_lkm_misc_api_pin(void);
-const struct droid_lkm_misc_api *droid_lkm_misc_api_acquire(u32 api_ver,
-							    struct module *owner,
-							    u32 feat_mask);
+const struct droid_lkm_misc_api *droid_lkm_misc_api_v1(void);
 
 #endif /* DROID_LKM_MISC_API_H */

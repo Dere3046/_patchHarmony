@@ -54,6 +54,7 @@
 #include <linux/kthread.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
+#include <linux/wait.h>
 #include <linux/ramfs.h>
 #include <linux/shmem_fs.h>
 #include <linux/mount.h>
@@ -134,6 +135,8 @@ static struct dlm_hook droid_lkm_devtmpfs_add_hook;
 static struct dlm_hook droid_lkm_devtmpfs_del_hook;
 static int (*droid_lkm_devtmpfs_add_orig)(struct device *dev);
 static void (*droid_lkm_devtmpfs_del_orig)(struct device *dev);
+static atomic_t droid_lkm_devtmpfs_inflight = ATOMIC_INIT(0);
+static DECLARE_WAIT_QUEUE_HEAD(droid_lkm_devtmpfs_inflight_wq);
 
 /* upstream's is_blockdev(), which is a static inline in drivers/base/base.h */
 static bool droid_lkm_devtmpfs_is_blockdev(struct device *dev)
@@ -651,13 +654,16 @@ static void droid_lkm_devtmpfs_populate(void)
 
 DROID_LKM_ENTRY __nocfi noinline int droid_lkm_devtmpfs_device_add(struct device *dev)
 {
-	typeof(droid_lkm_devtmpfs_add_orig) orig = dlm_hook_call_orig(
-		&droid_lkm_devtmpfs_add_hook, droid_lkm_devtmpfs_add_orig);
+	typeof(droid_lkm_devtmpfs_add_orig) orig;
 	int ret;
 
+	atomic_inc(&droid_lkm_devtmpfs_inflight);
+	orig = dlm_hook_call_orig(&droid_lkm_devtmpfs_add_hook,
+				  droid_lkm_devtmpfs_add_orig);
 	if (!orig) {
 		dlm_hook_leave(&droid_lkm_devtmpfs_add_hook);
-		return -ENODEV;
+		ret = -ENODEV;
+		goto out;
 	}
 
 	ret = orig(dev);
@@ -665,23 +671,32 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_devtmpfs_device_add(struct device
 	if (!ret && dev && MAJOR(dev->devt))
 		droid_lkm_devtmpfs_create_node(dev);
 
+out:
+	if (atomic_dec_and_test(&droid_lkm_devtmpfs_inflight))
+		wake_up_all(&droid_lkm_devtmpfs_inflight_wq);
 	return ret;
 }
 
 DROID_LKM_ENTRY __nocfi noinline void droid_lkm_devtmpfs_device_del(struct device *dev)
 {
-	typeof(droid_lkm_devtmpfs_del_orig) orig = dlm_hook_call_orig(
-		&droid_lkm_devtmpfs_del_hook, droid_lkm_devtmpfs_del_orig);
+	typeof(droid_lkm_devtmpfs_del_orig) orig;
 
+	atomic_inc(&droid_lkm_devtmpfs_inflight);
+	orig = dlm_hook_call_orig(&droid_lkm_devtmpfs_del_hook,
+				  droid_lkm_devtmpfs_del_orig);
 	if (!orig) {
 		dlm_hook_leave(&droid_lkm_devtmpfs_del_hook);
-		return;
+		goto out;
 	}
 
 	orig(dev);
 	dlm_hook_leave(&droid_lkm_devtmpfs_del_hook);
 	if (dev && MAJOR(dev->devt))
 		droid_lkm_devtmpfs_delete_node(dev);
+
+out:
+	if (atomic_dec_and_test(&droid_lkm_devtmpfs_inflight))
+		wake_up_all(&droid_lkm_devtmpfs_inflight_wq);
 }
 
 static int droid_lkm_devtmpfs_resolve(void)
@@ -834,6 +849,8 @@ out_unhook_del:
 out_unhook_add:
 	if (!dlm_hook_remove(&droid_lkm_devtmpfs_add_hook))
 		WRITE_ONCE(droid_lkm_devtmpfs_add_orig, NULL);
+	wait_event(droid_lkm_devtmpfs_inflight_wq,
+		   atomic_read(&droid_lkm_devtmpfs_inflight) == 0);
 out_stop:
 	kthread_stop(droid_lkm_devtmpfs_thread);
 	droid_lkm_devtmpfs_thread = NULL;
@@ -848,16 +865,47 @@ out_unmount:
 	return err;
 }
 
-static __nocfi noinline void droid_lkm_devtmpfs_teardown(void)
+static __nocfi noinline int droid_lkm_devtmpfs_teardown(bool allow_fail)
 {
 	int err;
 
-	if (droid_lkm_devtmpfs_del_hook.live &&
-	    !dlm_hook_remove(&droid_lkm_devtmpfs_del_hook))
-		WRITE_ONCE(droid_lkm_devtmpfs_del_orig, NULL);
-	if (droid_lkm_devtmpfs_add_hook.live &&
-	    !dlm_hook_remove(&droid_lkm_devtmpfs_add_hook))
-		WRITE_ONCE(droid_lkm_devtmpfs_add_orig, NULL);
+	if (droid_lkm_devtmpfs_del_hook.live) {
+		err = dlm_hook_remove(&droid_lkm_devtmpfs_del_hook);
+		if (err) {
+			droid_lkm_misc_warn("devtmpfs: failed to remove device_del hook: %d\n",
+					    err);
+			if (allow_fail)
+				return -EBUSY;
+		} else {
+			WRITE_ONCE(droid_lkm_devtmpfs_del_orig, NULL);
+		}
+	}
+	if (droid_lkm_devtmpfs_add_hook.live) {
+		err = dlm_hook_remove(&droid_lkm_devtmpfs_add_hook);
+		if (err) {
+			droid_lkm_misc_warn("devtmpfs: failed to remove device_add hook: %d\n",
+					    err);
+			if (allow_fail)
+				return -EBUSY;
+		} else {
+			WRITE_ONCE(droid_lkm_devtmpfs_add_orig, NULL);
+		}
+	}
+
+	/*
+	 * Hooks are removed (and HooKern ran synchronize_rcu_tasks()), so no
+	 * new callers can enter our wrappers; drain any thread sleeping inside
+	 * orig(dev) or create/delete submission while ddevtmpfs is still alive.
+	 */
+	if (allow_fail) {
+		err = wait_event_killable(droid_lkm_devtmpfs_inflight_wq,
+					  atomic_read(&droid_lkm_devtmpfs_inflight) == 0);
+		if (err)
+			return err;
+	} else {
+		wait_event(droid_lkm_devtmpfs_inflight_wq,
+			   atomic_read(&droid_lkm_devtmpfs_inflight) == 0);
+	}
 
 	mutex_lock(&droid_lkm_devtmpfs_lock);
 
@@ -888,17 +936,22 @@ static __nocfi noinline void droid_lkm_devtmpfs_teardown(void)
 	}
 
 	mutex_unlock(&droid_lkm_devtmpfs_lock);
+	return 0;
 }
 
 /* drop the internal mount so the superblock can die and release the module ref */
 int droid_lkm_misc_devtmpfs_release(void)
 {
+	int err;
+
 	if (!droid_lkm_devtmpfs_mnt && !droid_lkm_devtmpfs_registered) {
 		droid_lkm_misc_report("devtmpfs", "released", "already released");
 		return 0;
 	}
 
-	droid_lkm_devtmpfs_teardown();
+	err = droid_lkm_devtmpfs_teardown(true);
+	if (err)
+		return err;
 
 	droid_lkm_misc_report("devtmpfs", "released", "internal mount dropped");
 	droid_lkm_misc_info("devtmpfs released\n");
@@ -908,5 +961,5 @@ int droid_lkm_misc_devtmpfs_release(void)
 
 void droid_lkm_misc_devtmpfs_exit(void)
 {
-	droid_lkm_devtmpfs_teardown();
+	(void)droid_lkm_devtmpfs_teardown(false);
 }

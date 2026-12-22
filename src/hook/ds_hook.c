@@ -289,7 +289,13 @@ static int ds_hook_auto(struct ds_hook *h, const char *sym, const char *wrap,
 	}
 
 	ret = ds_hook_route_install(h, sym, wrap, route, guard, flags, orig);
-	if (ret && route == DS_HOOK_TEXT && !(flags & DS_HOOK_F_NO_FALLBACK)) {
+	/*
+	 * If inline enable failed and left HooKern tracking h->hook as
+	 * HK_HOOK_PENDING, never retry with kprobe on the same struct (which
+	 * would memset h->hook while it is still linked in HooKern).
+	 */
+	if (ret && route == DS_HOOK_TEXT && !(flags & DS_HOOK_F_NO_FALLBACK) &&
+	    READ_ONCE(h->hook.state) != HK_HOOK_PENDING) {
 		ret = ds_hook_route_install(h, sym, wrap, DS_HOOK_KPROBE,
 					    guard, flags, orig);
 	}

@@ -139,8 +139,16 @@ dlm_api_hook_install_guard(struct dlm_hook *h, struct module *owner,
 		WRITE_ONCE(h->needs_leave, false);
 		WRITE_ONCE(h->route, DLM_HOOK_NONE);
 		WRITE_ONCE(h->impl, NULL);
-		dlm_api_discard_failed_impl(impl);
-		mutex_unlock(&dlm_hook_lock);
+		smp_wmb();
+		if (READ_ONCE(impl->ds.hook.state) == HK_HOOK_PENDING) {
+			dlm_api_discard_failed_impl(impl);
+			mutex_unlock(&dlm_hook_lock);
+		} else {
+			mutex_unlock(&dlm_hook_lock);
+			/* Wait for any RCU reader that observed pre-arm h->impl. */
+			synchronize_rcu();
+			kfree(impl);
+		}
 		return ret;
 	}
 
@@ -197,8 +205,16 @@ dlm_api_hook_install_slot_guard(struct dlm_hook *h, struct module *owner,
 		WRITE_ONCE(h->needs_leave, false);
 		WRITE_ONCE(h->route, DLM_HOOK_NONE);
 		WRITE_ONCE(h->impl, NULL);
-		dlm_api_discard_failed_impl(impl);
-		mutex_unlock(&dlm_hook_lock);
+		smp_wmb();
+		if (READ_ONCE(impl->ds.hook.state) == HK_HOOK_PENDING) {
+			dlm_api_discard_failed_impl(impl);
+			mutex_unlock(&dlm_hook_lock);
+		} else {
+			mutex_unlock(&dlm_hook_lock);
+			/* Wait for any RCU reader that observed pre-arm h->impl. */
+			synchronize_rcu();
+			kfree(impl);
+		}
 		return ret;
 	}
 
@@ -473,10 +489,11 @@ dlm_api_verbose(void)
 	return droid_lkm_misc_verbose;
 }
 
-static void dlm_api_cleanup_owner_hooks(struct module *owner)
+static unsigned int dlm_api_cleanup_owner_hooks(struct module *owner)
 {
 	LIST_HEAD(freelist);
 	struct dlm_hook_impl *impl, *tmp;
+	unsigned int remaining = 0;
 
 	mutex_lock(&dlm_hook_lock);
 	list_for_each_entry_safe_reverse(impl, tmp, &dlm_api_hooks, api_node) {
@@ -488,9 +505,12 @@ static void dlm_api_cleanup_owner_hooks(struct module *owner)
 		h = impl->handle;
 		impl->handle = NULL;
 
-		if (impl->ds.live && !dlm_api_hook_remove_locked(h, impl))
-			list_add_tail(&impl->api_node, &freelist);
-		else if (!impl->ds.live) {
+		if (impl->ds.live) {
+			if (!dlm_api_hook_remove_locked(h, impl))
+				list_add_tail(&impl->api_node, &freelist);
+			else
+				remaining++;
+		} else {
 			if (h) {
 				WRITE_ONCE(h->live, false);
 				WRITE_ONCE(h->needs_leave, false);
@@ -506,24 +526,85 @@ static void dlm_api_cleanup_owner_hooks(struct module *owner)
 		list_del(&impl->api_node);
 		kfree(impl);
 	}
+	return remaining;
+}
+
+/*
+ * Registers a consumer that already pinned droid_lkm_misc via
+ * droid_lkm_misc_api_v1(). On success, ownership of that pin transfers to the
+ * consumer record until unbind(); on error, caller drops api->provider.
+ */
+static DROID_LKM_ENTRY __nocfi noinline int
+dlm_api_bind(struct module *owner, u32 feat_mask)
+{
+	struct dlm_consumer *c, *existing;
+
+	if (!owner || owner == THIS_MODULE)
+		return -EINVAL;
+	if (!feat_mask || (feat_mask & ~DLM_FEAT_ALL))
+		return -EINVAL;
+
+	c = kzalloc(sizeof(*c), GFP_KERNEL);
+	if (!c)
+		return -ENOMEM;
+
+	mutex_lock(&dlm_api_lock);
+	if (!smp_load_acquire(&dlm_api_ready)) {
+		mutex_unlock(&dlm_api_lock);
+		kfree(c);
+		return -EAGAIN;
+	}
+	list_for_each_entry(existing, &dlm_api_consumers, node) {
+		if (existing->owner == owner) {
+			mutex_unlock(&dlm_api_lock);
+			kfree(c);
+			return -EALREADY;
+		}
+	}
+	if (feat_mask & dlm_api_builtin_mask) {
+		mutex_unlock(&dlm_api_lock);
+		kfree(c);
+		return -EEXIST;
+	}
+	if (feat_mask & dlm_api_active_mask) {
+		mutex_unlock(&dlm_api_lock);
+		kfree(c);
+		return -EBUSY;
+	}
+
+	c->owner = owner;
+	c->feat_mask = feat_mask;
+	list_add_tail(&c->node, &dlm_api_consumers);
+	dlm_api_active_mask |= feat_mask;
+	mutex_unlock(&dlm_api_lock);
+	return 0;
 }
 
 /*
  * Detaches a consumer without calling module_put(THIS_MODULE) from inside
  * droid_lkm_misc.ko's own .text: returns true so the consumer drops the
  * provider reference after this function's epilogue returns.
+ *
+ * Fail-closed: if any hook owned by the consumer could not be removed, retain
+ * the consumer record, active_mask, and provider reference so droid_lkm_misc
+ * stays pinned while those hooks remain active.
  */
 static DROID_LKM_ENTRY __nocfi noinline bool
-dlm_api_release(struct module *owner)
+dlm_api_unbind(struct module *owner)
 {
 	struct dlm_consumer *c, *found = NULL;
+	unsigned int remaining;
 
 	if (!owner || owner == THIS_MODULE)
 		return false;
 
-	/* Detach any lingering hooks and status callbacks before dropping ref. */
-	dlm_api_cleanup_owner_hooks(owner);
 	droid_lkm_misc_report_clear_owner(owner);
+	remaining = dlm_api_cleanup_owner_hooks(owner);
+	if (remaining) {
+		droid_lkm_misc_err("consumer %s left %u unremovable hook(s); keeping provider pinned\n",
+				   owner->name, remaining);
+		return false;
+	}
 
 	mutex_lock(&dlm_api_lock);
 	list_for_each_entry(c, &dlm_api_consumers, node) {
@@ -547,7 +628,8 @@ static struct droid_lkm_misc_api dlm_api_table = {
 	.magic			= DROID_LKM_MISC_API_MAGIC,
 	.version		= DROID_LKM_MISC_API_VER,
 	.size			= sizeof(struct droid_lkm_misc_api),
-	.release		= dlm_api_release,
+	.bind			= dlm_api_bind,
+	.unbind			= dlm_api_unbind,
 	.sym			= dlm_api_sym,
 	.hook_install_guard	= dlm_api_hook_install_guard,
 	.hook_install_slot_guard = dlm_api_hook_install_slot_guard,
@@ -574,73 +656,17 @@ static struct droid_lkm_misc_api dlm_api_table = {
 };
 
 /*
- * Non-sleeping bootstrap pin invoked by standalone consumers inside
- * rcu_read_lock() before calling droid_lkm_misc_api_acquire().
+ * Single non-exported versioned entry point resolved by standalone consumers
+ * via KallRecon inside rcu_read_lock(). Non-sleeping: pins droid_lkm_misc and
+ * returns the service table (or NULL if not ready/unloading).
  */
-DROID_LKM_ENTRY __nocfi noinline struct module *
-droid_lkm_misc_api_pin(void)
+DROID_LKM_ENTRY __nocfi noinline const struct droid_lkm_misc_api *
+droid_lkm_misc_api_v1(void)
 {
 	if (!smp_load_acquire(&dlm_api_ready))
 		return NULL;
 	if (!try_module_get(THIS_MODULE))
 		return NULL;
-	return THIS_MODULE;
-}
-
-/*
- * Global non-exported symbol resolved by standalone feature modules via
- * KallRecon. Pins droid_lkm_misc via try_module_get(THIS_MODULE) until the
- * consumer calls api->release(THIS_MODULE) and drops api->provider.
- */
-DROID_LKM_ENTRY __nocfi noinline const struct droid_lkm_misc_api *
-droid_lkm_misc_api_acquire(u32 api_ver, struct module *owner, u32 feat_mask)
-{
-	struct dlm_consumer *c, *existing;
-
-	if (api_ver != DROID_LKM_MISC_API_VER || !owner || owner == THIS_MODULE)
-		return ERR_PTR(-EINVAL);
-	if (!feat_mask || (feat_mask & ~DLM_FEAT_ALL))
-		return ERR_PTR(-EINVAL);
-
-	c = kzalloc(sizeof(*c), GFP_KERNEL);
-	if (!c)
-		return ERR_PTR(-ENOMEM);
-
-	mutex_lock(&dlm_api_lock);
-	if (!smp_load_acquire(&dlm_api_ready)) {
-		mutex_unlock(&dlm_api_lock);
-		kfree(c);
-		return ERR_PTR(-EAGAIN);
-	}
-	list_for_each_entry(existing, &dlm_api_consumers, node) {
-		if (existing->owner == owner) {
-			mutex_unlock(&dlm_api_lock);
-			kfree(c);
-			return ERR_PTR(-EALREADY);
-		}
-	}
-	if (feat_mask & dlm_api_builtin_mask) {
-		mutex_unlock(&dlm_api_lock);
-		kfree(c);
-		return ERR_PTR(-EEXIST);
-	}
-	if (feat_mask & dlm_api_active_mask) {
-		mutex_unlock(&dlm_api_lock);
-		kfree(c);
-		return ERR_PTR(-EBUSY);
-	}
-	if (!try_module_get(THIS_MODULE)) {
-		mutex_unlock(&dlm_api_lock);
-		kfree(c);
-		return ERR_PTR(-EAGAIN);
-	}
-
-	c->owner = owner;
-	c->feat_mask = feat_mask;
-	list_add_tail(&c->node, &dlm_api_consumers);
-	dlm_api_active_mask |= feat_mask;
-	mutex_unlock(&dlm_api_lock);
-
 	return &dlm_api_table;
 }
 

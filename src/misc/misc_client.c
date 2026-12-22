@@ -35,40 +35,33 @@ MODULE_PARM_DESC(verbose, "log symbol probes and every registered item");
 
 static const struct droid_lkm_misc_api *dlm_api;
 
-typedef struct module *(*dlm_api_pin_fn)(void);
-typedef const struct droid_lkm_misc_api *(*dlm_api_acquire_fn)(
-	u32 api_ver, struct module *owner, u32 feat_mask);
+typedef const struct droid_lkm_misc_api *(*dlm_api_v1_fn)(void);
 
-static __nocfi noinline unsigned long dlm_client_lookup_sym(const char *qual,
-							    const char *plain)
+static __nocfi noinline unsigned long dlm_client_lookup_v1(void)
 {
-	unsigned long addr;
-
 	if (!kallrecon_klp)
 		return 0;
 
-	addr = kallrecon_klp(qual);
-	if (!addr)
-		addr = kallrecon_klp(plain);
-	return addr;
+	/* Strictly scoped to droid_lkm_misc (no bare-name fallback). */
+	return kallrecon_klp("droid_lkm_misc:droid_lkm_misc_api_v1");
 }
 
-static __nocfi noinline struct module *
-dlm_client_call_pin(dlm_api_pin_fn fn)
+static __nocfi noinline const struct droid_lkm_misc_api *
+dlm_client_call_v1(dlm_api_v1_fn fn)
 {
 	return fn();
 }
 
-static __nocfi noinline const struct droid_lkm_misc_api *
-dlm_client_call_acquire(dlm_api_acquire_fn fn, u32 api_ver,
-			struct module *owner, u32 feat_mask)
+static __nocfi noinline int
+dlm_client_call_bind(const struct droid_lkm_misc_api *api,
+		     struct module *owner, u32 feat_mask)
 {
-	return fn(api_ver, owner, feat_mask);
+	return api->bind(owner, feat_mask);
 }
 
 static __nocfi noinline void
-dlm_client_call_release(const struct droid_lkm_misc_api *api,
-			struct module *owner)
+dlm_client_call_unbind(const struct droid_lkm_misc_api *api,
+		       struct module *owner)
 {
 	struct module *provider;
 	bool put_ref = false;
@@ -76,9 +69,9 @@ dlm_client_call_release(const struct droid_lkm_misc_api *api,
 	if (!api)
 		return;
 	provider = api->provider;
-	if (api->release)
-		put_ref = api->release(owner);
-	/* Drop provider ref only after api->release() has returned from its .text. */
+	if (api->unbind)
+		put_ref = api->unbind(owner);
+	/* Drop provider ref only after api->unbind() has returned from its .text. */
 	if (put_ref && provider)
 		module_put(provider);
 }
@@ -89,11 +82,37 @@ dlm_client_call_verbose(const struct droid_lkm_misc_api *api)
 	return api && api->verbose ? api->verbose() : false;
 }
 
+static bool dlm_client_api_header_valid(const struct droid_lkm_misc_api *api,
+					unsigned long entry_addr)
+{
+	return api->magic == DROID_LKM_MISC_API_MAGIC &&
+	       api->version == DROID_LKM_MISC_API_VER &&
+	       api->size >= sizeof(*api) &&
+	       api->provider &&
+	       within_module(entry_addr, api->provider) &&
+	       within_module((unsigned long)api, api->provider);
+}
+
+static bool dlm_client_api_ops_valid(const struct droid_lkm_misc_api *api)
+{
+	return api->bind && api->unbind && api->sym &&
+	       api->hook_install_guard && api->hook_install_slot_guard &&
+	       api->hook_remove && api->hook_orig_fallback &&
+	       api->hook_leave && api->hook_route_name &&
+	       api->va_to_pa && api->va_writable &&
+	       api->rodata_map && api->rodata_unmap && api->write_ptr &&
+	       api->ti_layout_init && api->ti_layout_report &&
+	       api->ti_layout_verified && api->ti_btf_available &&
+	       api->ti_struct_size && api->ti_member_offset &&
+	       api->report && api->report_live && api->report_count &&
+	       api->userns_native_source;
+}
+
 int dlm_client_init(const char *mod_name, u32 feat_mask)
 {
-	const struct droid_lkm_misc_api *api;
-	struct module *pin_mod = NULL;
-	unsigned long pin_addr, acq_addr;
+	const struct droid_lkm_misc_api *api = NULL;
+	unsigned long v1_addr;
+	int err;
 
 	if (mod_name)
 		droid_lkm_misc_log_tag = mod_name;
@@ -121,64 +140,48 @@ int dlm_client_init(const char *mod_name, u32 feat_mask)
 	}
 
 	/*
-	 * Resolve and pin droid_lkm_misc.ko under a single rcu_read_lock() so
-	 * free_module() cannot unmap its text between lookup and module_get.
+	 * Resolve and pin droid_lkm_misc.ko via a single versioned entry under
+	 * rcu_read_lock() so free_module() cannot unmap its text between lookup
+	 * and try_module_get().
 	 */
 	rcu_read_lock();
-	pin_addr = dlm_client_lookup_sym("droid_lkm_misc:droid_lkm_misc_api_pin",
-					 "droid_lkm_misc_api_pin");
-	acq_addr = dlm_client_lookup_sym("droid_lkm_misc:droid_lkm_misc_api_acquire",
-					 "droid_lkm_misc_api_acquire");
-	if (pin_addr && acq_addr)
-		pin_mod = dlm_client_call_pin((dlm_api_pin_fn)pin_addr);
+	v1_addr = dlm_client_lookup_v1();
+	if (v1_addr)
+		api = dlm_client_call_v1((dlm_api_v1_fn)v1_addr);
 	rcu_read_unlock();
 
-	if (!pin_addr || !acq_addr) {
-		droid_lkm_misc_err("droid_lkm_misc service API not found (load droid_lkm_misc.ko first)\n");
+	if (!v1_addr) {
+		droid_lkm_misc_err("droid_lkm_misc_api_v1 not found (load droid_lkm_misc.ko first)\n");
 		return -ENOENT;
 	}
-	if (!pin_mod) {
+	if (!api) {
 		droid_lkm_misc_err("droid_lkm_misc service API not ready or unloading\n");
 		return -EAGAIN;
 	}
 
-	api = dlm_client_call_acquire((dlm_api_acquire_fn)acq_addr,
-				      DROID_LKM_MISC_API_VER,
-				      THIS_MODULE, feat_mask);
-	/* acquire() took its own consumer ref on success; drop bootstrap pin now. */
-	module_put(pin_mod);
+	/* Validate header & ownership before invoking any function pointer in api. */
+	if (!dlm_client_api_header_valid(api, v1_addr)) {
+		droid_lkm_misc_err("incompatible droid_lkm_misc service API header (magic=0x%x ver=%u size=%u)\n",
+				   api->magic, api->version, api->size);
+		return -EINVAL;
+	}
+	if (!dlm_client_api_ops_valid(api)) {
+		droid_lkm_misc_err("incomplete droid_lkm_misc service API table\n");
+		module_put(api->provider);
+		return -EINVAL;
+	}
 
-	if (IS_ERR_OR_NULL(api)) {
-		int err = IS_ERR(api) ? PTR_ERR(api) : -EAGAIN;
-
+	err = dlm_client_call_bind(api, THIS_MODULE, feat_mask);
+	if (err) {
+		module_put(api->provider);
 		if (err == -EEXIST)
 			droid_lkm_misc_err("feature already built into droid_lkm_misc.ko\n");
 		else if (err == -EBUSY)
 			droid_lkm_misc_err("feature already claimed by another module\n");
 		else
-			droid_lkm_misc_err("failed to acquire droid_lkm_misc service API: %d\n",
+			droid_lkm_misc_err("failed to bind droid_lkm_misc service API: %d\n",
 					   err);
 		return err;
-	}
-
-	if (api->magic != DROID_LKM_MISC_API_MAGIC ||
-	    api->version != DROID_LKM_MISC_API_VER ||
-	    api->size < sizeof(*api) ||
-	    !api->provider || !api->release || !api->sym ||
-	    !api->hook_install_guard || !api->hook_install_slot_guard ||
-	    !api->hook_remove || !api->hook_orig_fallback ||
-	    !api->hook_leave || !api->hook_route_name ||
-	    !api->va_to_pa || !api->va_writable ||
-	    !api->rodata_map || !api->rodata_unmap || !api->write_ptr ||
-	    !api->ti_layout_init || !api->ti_layout_report ||
-	    !api->ti_layout_verified || !api->ti_btf_available ||
-	    !api->ti_struct_size || !api->ti_member_offset ||
-	    !api->report || !api->report_live || !api->report_count ||
-	    !api->userns_native_source) {
-		droid_lkm_misc_err("incompatible droid_lkm_misc service API (magic=0x%x ver=%u size=%u)\n",
-				   api->magic, api->version, api->size);
-		dlm_client_call_release(api, THIS_MODULE);
-		return -EINVAL;
 	}
 
 	dlm_api = api;
@@ -193,7 +196,7 @@ void dlm_client_exit(void)
 	const struct droid_lkm_misc_api *api = dlm_api;
 
 	dlm_api = NULL;
-	dlm_client_call_release(api, THIS_MODULE);
+	dlm_client_call_unbind(api, THIS_MODULE);
 }
 
 __nocfi noinline unsigned long dlm_sym(const char *name)
