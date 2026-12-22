@@ -6,11 +6,10 @@
 import { isModuleLoaded, miscOrderError, type MiscOrderIssue } from '../api/config';
 import {
   hasKo,
-  hasStandaloneMisc,
+  MISC_EXTENSION_MODULES,
   MODULES,
   parseSavedConfig,
-  selectKmi,
-  STANDALONE_MISC_MODULES
+  selectKmi
 } from '../api/parser';
 import { getLangStrings, isLayoutOkState } from '../i18n';
 import type { Lang, StatusSnapshot } from '../types';
@@ -113,7 +112,7 @@ export function OverviewPage({
   if (snapshot.miscLoaded) {
     loadedMods.push({ mod: 'droid_lkm_misc' });
   }
-  for (const mod of STANDALONE_MISC_MODULES) {
+  for (const mod of MISC_EXTENSION_MODULES) {
     if (isModuleLoaded(snapshot, mod)) {
       loadedMods.push({ mod });
     }
@@ -121,14 +120,9 @@ export function OverviewPage({
 
   const parsedSaved = parseSavedConfig(snapshot.savedConfigText);
   const activeKmi = selectKmi(snapshot.kmis, parsedSaved.kmi, snapshot.meta.kmi);
-  const savedStandaloneMisc = hasStandaloneMisc(snapshot.kos, activeKmi);
-  const savedOrderIssue = miscOrderError(parsedSaved.modules, savedStandaloneMisc);
+  const savedOrderIssue = miscOrderError(parsedSaved.modules);
   const savedOrderIssueText = (issue: Exclude<MiscOrderIssue, null>) => {
     switch (issue) {
-      case 'missing-main':
-        return dict.miscNeedsMain;
-      case 'main-after-misc':
-        return dict.miscOrderWrong;
       case 'missing-misc':
         return dict.consumerNeedsMisc;
       case 'misc-after-consumer':
@@ -140,9 +134,8 @@ export function OverviewPage({
     }
   };
   const anyModLoaded = MODULES.some((m) => isModuleLoaded(snapshot, m));
-  const miscStandaloneLive = savedStandaloneMisc || Boolean(snapshot.misc.service);
   const miscFeatState = (row?: { state: string }, loaded?: boolean) =>
-    row?.state ?? (miscStandaloneLive ? (loaded ? 'loaded' : 'off') : '?');
+    row?.state ?? (loaded ? 'loaded' : 'off');
   const displayKmi = snapshot.meta.kmi || parsedSaved.kmi || snapshot.kmis[0] || 'unknown';
   const savedPills: { mod: string; val: string }[] = [];
   parsedSaved.modules.forEach((m) => {
@@ -317,14 +310,14 @@ export function OverviewPage({
         },
         ...(hasKo(snapshot.kos, activeKmi, 'droid_lkm_misc') ||
           snapshot.miscLoaded ||
-          STANDALONE_MISC_MODULES.some((m) => isModuleLoaded(snapshot, m))
+          MISC_EXTENSION_MODULES.some((m) => isModuleLoaded(snapshot, m))
           ? [
               {
                 title: dict.subsystems.misc,
                 sub: snapshot.miscLoaded
                   ? `xt=${miscFeatState(snapshot.misc.xt, snapshot.xtLoaded)} · devtmpfs=${miscFeatState(snapshot.misc.devtmpfs, snapshot.devtmpfsLoaded)} · userns=${miscFeatState(snapshot.misc.userns, snapshot.usernsLoaded)}`
                   : parsedSaved.modules.includes('droid_lkm_misc') ||
-                      STANDALONE_MISC_MODULES.some((m) => parsedSaved.modules.includes(m))
+                      MISC_EXTENSION_MODULES.some((m) => parsedSaved.modules.includes(m))
                     ? zh
                       ? '配置已启用，尚未加载'
                       : 'enabled in config, not loaded'

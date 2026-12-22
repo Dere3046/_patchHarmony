@@ -18,8 +18,8 @@ export interface FlavorCapabilities {
 }
 
 export type ParamType = 'bool' | 'enum' | 'str' | 'num';
-export type StandaloneMiscModuleName = 'droid_lkm_xt' | 'droid_lkm_devtmpfs' | 'droid_lkm_userns';
-export type ModuleName = 'droid_lkm' | 'droid_lkm_vendor' | 'droid_lkm_misc' | StandaloneMiscModuleName;
+export type MiscExtensionModuleName = 'droid_lkm_xt' | 'droid_lkm_devtmpfs' | 'droid_lkm_userns';
+export type ModuleName = 'droid_lkm' | 'droid_lkm_vendor' | 'droid_lkm_misc' | MiscExtensionModuleName;
 
 export interface ParamSpec {
   key: string;

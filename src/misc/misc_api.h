@@ -53,7 +53,7 @@ struct droid_lkm_misc_api {
 	u32 magic;
 	u32 version;
 	u32 size;
-	u32 builtin_features;
+	u32 reserved;
 	struct module *provider;
 
 	/*

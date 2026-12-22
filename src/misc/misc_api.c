@@ -4,8 +4,7 @@
  *
  * Provider side of the droid_lkm_misc service API: wraps HooKern (ds_hook),
  * Type_info (ti / ds_compat_layout), rodata mapping, symbol lookup, and
- * control-plane status reporting for both built-in features and standalone
- * consumer modules.
+ * control-plane status reporting for standalone feature consumer modules.
  */
 
 #include <linux/bitops.h>
@@ -52,7 +51,6 @@ static LIST_HEAD(dlm_api_pending_hooks);
 static LIST_HEAD(dlm_api_consumers);
 
 static bool dlm_api_ready;
-static u32 dlm_api_builtin_mask;
 static u32 dlm_api_active_mask;
 
 static void dlm_api_ensure_ti(void)
@@ -94,7 +92,6 @@ dlm_api_hook_install_guard(struct dlm_hook *h, struct module *owner,
 			   const char *sym, const char *wrap,
 			   enum dlm_hook_guard guard, void **orig)
 {
-	struct module *eff_owner = owner ? owner : THIS_MODULE;
 	struct dlm_hook_impl *impl;
 	int ret;
 
@@ -105,7 +102,7 @@ dlm_api_hook_install_guard(struct dlm_hook *h, struct module *owner,
 	BUILD_BUG_ON((int)DLM_HOOK_GUARD_TASK != (int)DS_HOOK_GUARD_TASK);
 	BUILD_BUG_ON((int)DLM_HOOK_GUARD_CALLER != (int)DS_HOOK_GUARD_CALLER);
 
-	if (!h || !sym || !wrap)
+	if (!h || !owner || owner == THIS_MODULE || !sym || !wrap)
 		return -EINVAL;
 
 	impl = kzalloc(sizeof(*impl), GFP_KERNEL);
@@ -114,7 +111,7 @@ dlm_api_hook_install_guard(struct dlm_hook *h, struct module *owner,
 
 	INIT_LIST_HEAD(&impl->api_node);
 	impl->handle = h;
-	impl->owner = eff_owner;
+	impl->owner = owner;
 
 	mutex_lock(&dlm_hook_lock);
 	if (READ_ONCE(h->live) || READ_ONCE(h->impl)) {
@@ -132,7 +129,7 @@ dlm_api_hook_install_guard(struct dlm_hook *h, struct module *owner,
 	WRITE_ONCE(h->needs_leave, guard == DLM_HOOK_GUARD_TASK);
 	smp_wmb();
 
-	ret = ds_hook_install_guard_owner(&impl->ds, eff_owner, sym, wrap,
+	ret = ds_hook_install_guard_owner(&impl->ds, owner, sym, wrap,
 					  (enum ds_hook_guard)guard, 0, orig);
 	if (ret) {
 		WRITE_ONCE(h->live, false);
@@ -170,11 +167,10 @@ dlm_api_hook_install_slot_guard(struct dlm_hook *h, struct module *owner,
 				const char *sym, const char *wrap,
 				enum dlm_hook_guard guard, void **orig)
 {
-	struct module *eff_owner = owner ? owner : THIS_MODULE;
 	struct dlm_hook_impl *impl;
 	int ret;
 
-	if (!h || !sym || !wrap)
+	if (!h || !owner || owner == THIS_MODULE || !sym || !wrap)
 		return -EINVAL;
 
 	impl = kzalloc(sizeof(*impl), GFP_KERNEL);
@@ -183,7 +179,7 @@ dlm_api_hook_install_slot_guard(struct dlm_hook *h, struct module *owner,
 
 	INIT_LIST_HEAD(&impl->api_node);
 	impl->handle = h;
-	impl->owner = eff_owner;
+	impl->owner = owner;
 
 	mutex_lock(&dlm_hook_lock);
 	if (READ_ONCE(h->live) || READ_ONCE(h->impl)) {
@@ -197,7 +193,7 @@ dlm_api_hook_install_slot_guard(struct dlm_hook *h, struct module *owner,
 	WRITE_ONCE(h->needs_leave, guard == DLM_HOOK_GUARD_TASK);
 	smp_wmb();
 
-	ret = ds_hook_install_slot_guard_owner(&impl->ds, eff_owner, slot, repl,
+	ret = ds_hook_install_slot_guard_owner(&impl->ds, owner, slot, repl,
 					       sym, wrap,
 					       (enum ds_hook_guard)guard, orig);
 	if (ret) {
@@ -561,11 +557,6 @@ dlm_api_bind(struct module *owner, u32 feat_mask)
 			return -EALREADY;
 		}
 	}
-	if (feat_mask & dlm_api_builtin_mask) {
-		mutex_unlock(&dlm_api_lock);
-		kfree(c);
-		return -EEXIST;
-	}
 	if (feat_mask & dlm_api_active_mask) {
 		mutex_unlock(&dlm_api_lock);
 		kfree(c);
@@ -670,13 +661,11 @@ droid_lkm_misc_api_v1(void)
 	return &dlm_api_table;
 }
 
-void dlm_api_init(u32 builtin_features)
+void dlm_api_init(void)
 {
 	dlm_api_ensure_ti();
 
 	mutex_lock(&dlm_api_lock);
-	dlm_api_builtin_mask = builtin_features;
-	dlm_api_table.builtin_features = builtin_features;
 	dlm_api_table.provider = THIS_MODULE;
 	smp_store_release(&dlm_api_ready, true);
 	mutex_unlock(&dlm_api_lock);
@@ -687,127 +676,15 @@ void dlm_api_shutdown(void)
 	mutex_lock(&dlm_api_lock);
 	smp_store_release(&dlm_api_ready, false);
 	mutex_unlock(&dlm_api_lock);
-
-	dlm_api_cleanup_owner_hooks(THIS_MODULE);
 }
 
-/* Direct facade implementations used by features built into droid_lkm_misc.ko. */
+/* Host-local facade used by misc_main.c and misc_proc.c. */
 unsigned long dlm_sym(const char *name)
 {
 	return ds_compat_sym(name);
 }
 
-int dlm_hook_install_guard(struct dlm_hook *h, const char *sym,
-			   const char *wrap, enum dlm_hook_guard guard,
-			   void **orig)
-{
-	return dlm_api_hook_install_guard(h, THIS_MODULE, sym, wrap, guard,
-					  orig);
-}
-
-int dlm_hook_install_slot_guard(struct dlm_hook *h, void **slot,
-				const void *repl, const char *sym,
-				const char *wrap, enum dlm_hook_guard guard,
-				void **orig)
-{
-	return dlm_api_hook_install_slot_guard(h, THIS_MODULE, slot, repl, sym,
-					       wrap, guard, orig);
-}
-
-int dlm_hook_remove(struct dlm_hook *h)
-{
-	return dlm_api_hook_remove(h);
-}
-
-unsigned long dlm_hook_orig_fallback(const struct dlm_hook *h)
-{
-	return dlm_api_hook_orig_fallback(h);
-}
-
-void dlm_hook_leave_slow(struct dlm_hook *h)
-{
-	dlm_api_hook_leave(h);
-}
-
-const char *dlm_hook_route_name(enum dlm_hook_route route)
-{
-	return dlm_api_hook_route_name(route);
-}
-
-unsigned long dlm_va_to_pa(unsigned long va)
-{
-	return dlm_api_va_to_pa(va);
-}
-
-bool dlm_va_writable(unsigned long va)
-{
-	return dlm_api_va_writable(va);
-}
-
-int dlm_rodata_map(void *dst, size_t len, struct ds_compat_rodata_map *m)
-{
-	return dlm_api_rodata_map(dst, len, m);
-}
-
-void dlm_rodata_unmap(struct ds_compat_rodata_map *m)
-{
-	dlm_api_rodata_unmap(m);
-}
-
-int dlm_write_ptr(void *dst, unsigned long val)
-{
-	return dlm_api_write_ptr(dst, val);
-}
-
-bool dlm_ti_layout_init(struct ds_compat_layout *l)
-{
-	return dlm_api_ti_layout_init(l);
-}
-
-void dlm_ti_layout_report(struct ds_compat_layout *l)
-{
-	dlm_api_ti_layout_report(l);
-}
-
-bool dlm_ti_layout_verified(u8 state)
-{
-	return dlm_api_ti_layout_verified(state);
-}
-
-bool dlm_ti_btf_available(void)
-{
-	return dlm_api_ti_btf_available();
-}
-
-int dlm_ti_struct_size(const char *type_name, u32 *size_out)
-{
-	return dlm_api_ti_struct_size(type_name, size_out);
-}
-
-int dlm_ti_member_offset(const char *type_name, const char *member_name,
-			 u32 *off_out, u32 *size_out)
-{
-	return dlm_api_ti_member_offset(type_name, member_name, off_out,
-					size_out);
-}
-
 void dlm_report(const char *name, const char *state, const char *detail)
 {
 	dlm_api_report(THIS_MODULE, name, state, detail);
-}
-
-void dlm_report_live(const char *name, const char *state,
-		     void (*live)(char *buf, size_t size))
-{
-	dlm_api_report_live(THIS_MODULE, name, state, live);
-}
-
-unsigned int dlm_report_count(const char *state)
-{
-	return dlm_api_report_count(state);
-}
-
-const char *dlm_userns_native_source(void)
-{
-	return dlm_api_userns_native_source();
 }

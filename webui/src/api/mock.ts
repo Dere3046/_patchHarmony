@@ -13,36 +13,19 @@ import type {
   StatusSnapshot
 } from '../types';
 import { getCompiledFlavor } from '../variants/flavor.ts';
-import { hasKo, hasStandaloneMisc, parseMiscStatus, parseSavedConfig, selectKmi } from './parser.ts';
+import { hasKo, parseMiscStatus, parseSavedConfig, selectKmi } from './parser.ts';
 
-function mockBool(v?: string): boolean {
-  return /^(1|y|true|on)$/i.test(String(v ?? '').trim());
-}
-
-function mockMisc(params = '', standalone?: { xt: boolean; devtmpfs: boolean; userns: boolean }) {
-  if (standalone) {
-    return parseMiscStatus([
-      'module ready droid_lkm_misc abi 1',
-      'service ready khook + ti host (standalone consumers)',
-      ...(standalone.xt ? ['xt ready xt_register_matches available'] : []),
-      ...(standalone.devtmpfs ? ['devtmpfs ready 656 nodes, fs registered, initial=655'] : []),
-      ...(standalone.userns
-        ? ['userns ready unshare clone', 'userns residency resident rmmod -EBUSY: ns inodes are not revocable',
-          'userns objects ready 0 live of 1024', 'userns cleanup ready pending=0',
-          'userns selftest ready 1 skipped (no init caps in a kthread)']
-        : [])
-    ]);
-  }
-  const opts = kvToObj(params, { userns: '1', devtmpfs: '1', xt: '1' });
+function mockMisc(exts: { xt: boolean; devtmpfs: boolean; userns: boolean }) {
   return parseMiscStatus([
     'module ready droid_lkm_misc abi 1',
-    mockBool(opts.xt) ? 'xt ready' : 'xt off xt=0',
-    mockBool(opts.devtmpfs) ? 'devtmpfs ready 656 nodes, fs registered, initial=655' : 'devtmpfs off devtmpfs=0',
-    ...(mockBool(opts.userns)
-      ? ['userns ready', 'userns residency resident rmmod -EBUSY: ns inodes are not revocable',
+    'service ready khook + ti host (standalone consumers)',
+    ...(exts.xt ? ['xt ready xt_register_matches available'] : []),
+    ...(exts.devtmpfs ? ['devtmpfs ready 656 nodes, fs registered, initial=655'] : []),
+    ...(exts.userns
+      ? ['userns ready unshare clone', 'userns residency resident rmmod -EBUSY: ns inodes are not revocable',
         'userns objects ready 0 live of 1024', 'userns cleanup ready pending=0',
         'userns selftest ready 1 skipped (no init caps in a kthread)']
-      : ['userns off userns=0'])
+      : [])
   ]);
 }
 
@@ -161,7 +144,7 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
         droid_lkm_devtmpfs: 1,
         droid_lkm_userns: 1
       },
-      misc: mockMisc('', { xt: true, devtmpfs: true, userns: true }),
+      misc: mockMisc({ xt: true, devtmpfs: true, userns: true }),
       ghostStats: { state: 'active', route: 'text', recovered: '2', sentinel: '5' },
       ddlStats: { state: 'absent', route: 'none', bounds_skips: '0' },
       savedConfigText:
@@ -485,11 +468,9 @@ class MockBackend {
     const wasVendor = snap.vendorLoaded;
     const wasMisc = snap.miscLoaded;
     const kmi = selectKmi(snap.kmis, conf.kmi, snap.meta.kmi);
-    const standalone = hasStandaloneMisc(snap.kos, kmi);
     const wantMain = mainIdx >= 0 && hasKo(snap.kos, kmi, 'droid_lkm');
     const wantVendor = conf.modules.includes('droid_lkm_vendor') && hasKo(snap.kos, kmi, 'droid_lkm_vendor');
-    const wantMisc = (standalone || wasLoaded || (mainIdx >= 0 && miscIdx > mainIdx)) &&
-      miscIdx >= 0 && hasKo(snap.kos, kmi, 'droid_lkm_misc');
+    const wantMisc = miscIdx >= 0 && hasKo(snap.kos, kmi, 'droid_lkm_misc');
 
     if (!wasLoaded && wantMain) {
       snap.loaded = true;
@@ -508,23 +489,18 @@ class MockBackend {
         `11-21 00:49:20 [manual] insmod droid_lkm_vendor params=[${conf.droid_lkm_vendor}] rc=0`
       );
     }
-    if (!wasMisc && (standalone || snap.loaded) && wantMisc) {
+    if (!wasMisc && wantMisc) {
       snap.miscLoaded = true;
-      if (!standalone) {
-        snap.misc = mockMisc(conf.droid_lkm_misc);
-        snap.meta.devtmpfsFs = snap.misc.devtmpfs?.state === 'ready';
-      } else {
-        snap.misc = mockMisc('', {
-          xt: snap.xtLoaded,
-          devtmpfs: snap.devtmpfsLoaded,
-          userns: snap.usernsLoaded
-        });
-      }
+      snap.misc = mockMisc({
+        xt: snap.xtLoaded,
+        devtmpfs: snap.devtmpfsLoaded,
+        userns: snap.usernsLoaded
+      });
       this.moduleLogs.push(
         `11-21 00:49:20 [manual] insmod droid_lkm_misc params=[${conf.droid_lkm_misc}] rc=0`
       );
     }
-    if (standalone && snap.miscLoaded) {
+    if (snap.miscLoaded) {
       const wantXt = conf.modules.includes('droid_lkm_xt') && hasKo(snap.kos, kmi, 'droid_lkm_xt');
       const wantDevtmpfs = conf.modules.includes('droid_lkm_devtmpfs') && hasKo(snap.kos, kmi, 'droid_lkm_devtmpfs');
       const wantUserns = snap.loaded && conf.modules.includes('droid_lkm_userns') && hasKo(snap.kos, kmi, 'droid_lkm_userns');
@@ -540,7 +516,7 @@ class MockBackend {
         snap.usernsLoaded = true;
         this.moduleLogs.push(`11-21 00:49:20 [manual] insmod droid_lkm_userns params=[${conf.droid_lkm_userns}] rc=0`);
       }
-      snap.misc = mockMisc('', {
+      snap.misc = mockMisc({
         xt: snap.xtLoaded,
         devtmpfs: snap.devtmpfsLoaded,
         userns: snap.usernsLoaded

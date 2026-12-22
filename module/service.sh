@@ -60,26 +60,14 @@ is_misc_mod() {
 }
 
 sanitize_misc_params() {
-    local ko_dir=$1
-    local params=$2
+    local params=$1
     local out="" tok key
-    local drop_xt=0 drop_devtmpfs=0 drop_userns=0
 
-    [ -f "$ko_dir/droid_lkm_xt.ko" ] && drop_xt=1
-    [ -f "$ko_dir/droid_lkm_devtmpfs.ko" ] && drop_devtmpfs=1
-    [ -f "$ko_dir/droid_lkm_userns.ko" ] && drop_userns=1
-    if [ "$drop_xt" -eq 0 ] && [ "$drop_devtmpfs" -eq 0 ] && [ "$drop_userns" -eq 0 ]; then
-        printf '%s\n' "$params"
-        return 0
-    fi
     for tok in $params; do
         key=${tok%%=*}
-        [ "$drop_xt" -eq 1 ] && [ "$key" = "xt" ] && continue
-        [ "$drop_devtmpfs" -eq 1 ] && [ "$key" = "devtmpfs" ] && continue
-        if [ "$drop_userns" -eq 1 ]; then
-            [ "$key" = "userns" ] && continue
-            [ "$key" = "captrace" ] && continue
-        fi
+        case "$key" in
+            xt|devtmpfs|userns|captrace) continue ;;
+        esac
         out="${out:+$out }$tok"
     done
     printf '%s\n' "$out"
@@ -221,7 +209,7 @@ install_with_conf() {
             return 1
         fi
         params=$(sanitize_params "$m" "$(conf_get "$m" "$cfg")")
-        [ "$m" = "droid_lkm_misc" ] && params=$(sanitize_misc_params "${ko%/*}" "$params")
+        [ "$m" = "droid_lkm_misc" ] && params=$(sanitize_misc_params "$params")
         out=$(insmod "$ko" $params 2>&1)
         rc=$?
         log "[$mode] insmod $m (${ko##*/bin/}) params=[$params] rc=$rc${out:+ out=$out}"

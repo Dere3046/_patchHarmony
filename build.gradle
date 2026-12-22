@@ -15,7 +15,7 @@ def variantsDir = file('module/variants')
 def outDir = layout.projectDirectory.dir((project.findProperty('outDir') ?: 'out').toString())
 def outNativeDir = layout.projectDirectory.dir((project.findProperty('outNativeDir') ?: 'out-native').toString())
 def outBothDir = layout.projectDirectory.dir((project.findProperty('outBothDir') ?: 'out-both').toString())
-def standaloneMiscKos = [
+def miscConsumerKos = [
     'droid_lkm_xt.ko': 'xt',
     'droid_lkm_devtmpfs.ko': 'devtmpfs',
     'droid_lkm_userns.ko': 'userns'
@@ -197,9 +197,8 @@ def registerFlavorTasks = { String fl, boolean primary ->
             def miscKo = roots.collect { new File(it, 'droid_lkm_misc.ko') }.find { it.isFile() }
             if (miscKo) {
                 from(miscKo) { into "bin/${k}" }
-                // Standalone feature consumers must come from the same build directory as
-                // droid_lkm_misc.ko so monolithic and standalone outputs cannot cross-mix.
-                standaloneMiscKos.keySet().each { name ->
+                // Stage feature consumers from the same build directory as droid_lkm_misc.ko.
+                miscConsumerKos.keySet().each { name ->
                     def consumer = new File(miscKo.parentFile, name)
                     if (consumer.isFile()) from(consumer) { into "bin/${k}" }
                 }
@@ -225,18 +224,20 @@ def registerFlavorTasks = { String fl, boolean primary ->
             if (bin.isDirectory()) bin.eachDir { dir ->
                 def modules = (dir.listFiles() ?: []).findAll { it.isFile() && it.name.endsWith('.ko') }.sort { it.name }
                 def inspected = modules.collectEntries { ko -> [(ko.name): readKoMetadata(ko)] }
-                def presentStandalone = standaloneMiscKos.keySet().findAll { inspected.containsKey(it) }
-                if (presentStandalone) {
-                    if (!inspected.containsKey('droid_lkm_misc.ko')) {
-                        throw new GradleException("standalone consumer(s) ${presentStandalone} staged without droid_lkm_misc.ko in ${dir.name}")
+                def presentConsumers = miscConsumerKos.keySet().findAll { inspected.containsKey(it) }
+                if (inspected.containsKey('droid_lkm_misc.ko')) {
+                    def missingConsumers = miscConsumerKos.keySet().findAll { !inspected.containsKey(it) }
+                    if (missingConsumers) {
+                        throw new GradleException("droid_lkm_misc.ko staged without consumer(s) ${missingConsumers} in ${dir.name}")
                     }
                     def miscParms = inspected['droid_lkm_misc.ko'].parms as Set<String>
-                    presentStandalone.each { koName ->
-                        def feat = standaloneMiscKos[koName]
+                    miscConsumerKos.each { koName, feat ->
                         if (miscParms.contains(feat)) {
-                            throw new GradleException("conflicting built-in '${feat}' in droid_lkm_misc.ko alongside standalone ${koName} in ${dir.name}")
+                            throw new GradleException("legacy built-in '${feat}' found in droid_lkm_misc.ko alongside ${koName} in ${dir.name}")
                         }
                     }
+                } else if (presentConsumers) {
+                    throw new GradleException("misc consumer(s) ${presentConsumers} staged without droid_lkm_misc.ko in ${dir.name}")
                 }
                 def manifest = [schema: 1, version: fullPropVer, flavor: fl, kmi: dir.name,
                                 modules: modules.collect { inspected[it.name].entry }]

@@ -2,10 +2,9 @@
 /*
  * Copyright (C) 2026 dere3046
  *
- * Uniform service facade used by misc features (xt, devtmpfs, userns).
- * Implemented directly by misc_api.c when compiled into droid_lkm_misc.ko,
- * and via KallRecon-resolved indirect dispatch by misc_client.c when compiled
- * as a standalone consumer module.
+ * Service facade used by standalone misc consumer modules (xt, devtmpfs,
+ * userns) via KallRecon-resolved indirect dispatch in misc_client.c, with
+ * host-local dlm_sym/dlm_report provided directly by misc_api.c.
  */
 
 #ifndef DROID_LKM_MISC_SVC_H
@@ -70,7 +69,7 @@ unsigned int dlm_report_count(const char *state);
 const char *dlm_userns_native_source(void);
 
 /* Provider lifecycle (misc_api.c, used by misc_main.c). */
-void dlm_api_init(u32 builtin_features);
+void dlm_api_init(void);
 void dlm_api_shutdown(void);
 
 /* Standalone consumer lifecycle (misc_client.c, used by *_mod.c). */

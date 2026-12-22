@@ -28,38 +28,40 @@ DLC_VENDOR_OBJS := src/compat/vendor/compat_main.o src/compat/vendor/ghost.o \
 	src/hook/ds_hook.o
 droid_lkm_vendor-y := $(DLC_VENDOR_OBJS) $(DEPS_OBJS_ALL)
 
-# third ko in the same Kbuild: container scoped kernel features stock GKI leaves
-# out (devtmpfs, fake userns, xt_addrtype). it starts at 5.15: 5.10 predates the
-# ns_common refcount and the owner plumbing the user namespace work is built on,
-# and 6.18 devtmpfs VFS signatures still need porting
+# third ko group in the same Kbuild: container scoped kernel features stock GKI
+# leaves out (devtmpfs, fake userns, xt_addrtype). it starts at 5.15: 5.10
+# predates the ns_common refcount and the owner plumbing the user namespace work
+# is built on, and 6.18 devtmpfs VFS signatures still need porting.
 #
-# Set DROID_LKM_MISC_STANDALONE=1 to build optional features as standalone
-# consumer modules (droid_lkm_xt.ko, droid_lkm_devtmpfs.ko, droid_lkm_userns.ko)
-# that link only KallRecon and call droid_lkm_misc.ko's khook/ti service API,
-# while removing them from droid_lkm_misc.ko. Individual DROID_LKM_STANDALONE_*
-# switches override per feature.
-DROID_LKM_MISC_STANDALONE ?= 0
-DROID_LKM_STANDALONE_XT ?= $(DROID_LKM_MISC_STANDALONE)
-DROID_LKM_STANDALONE_DEVTMPFS ?= $(DROID_LKM_MISC_STANDALONE)
-DROID_LKM_STANDALONE_USERNS ?= $(DROID_LKM_MISC_STANDALONE)
-
+# droid_lkm_misc.ko is the shared service host (HooKern / Type_info / rodata /
+# status plane); optional features are built exclusively as standalone consumer
+# modules (droid_lkm_xt.ko, droid_lkm_devtmpfs.ko, droid_lkm_userns.ko) that
+# link only KallRecon and dispatch into droid_lkm_misc.ko via its service API.
 MISC_OPT := $(strip $(if $(filter 5.15 6.1 6.6 6.12,$(VENDOR_VER)),m,))
-obj-$(MISC_OPT) += droid_lkm_misc.o
+obj-$(MISC_OPT) += droid_lkm_misc.o droid_lkm_xt.o droid_lkm_devtmpfs.o droid_lkm_userns.o
 
-DLM_CORE_OBJS := src/misc/misc_main.o \
+droid_lkm_misc-y := src/misc/misc_main.o \
 	src/misc/misc_api.o \
 	src/misc/misc_scope.o \
 	src/misc/misc_proc.o \
 	src/compat/ds_compat.o \
 	src/compat/ds_layout_anchor.o \
-	src/hook/ds_hook.o
+	src/hook/ds_hook.o \
+	$(DEPS_OBJS_ALL)
 
-DLM_XT_OBJS := src/misc/xt/xt_reg.o \
-	src/misc/xt/xt_addrtype.o
+droid_lkm_xt-y := src/misc/xt/xt_mod.o \
+	src/misc/xt/xt_reg.o \
+	src/misc/xt/xt_addrtype.o \
+	src/misc/misc_client.o \
+	$(DEPS_OBJS_KallRecon)
 
-DLM_DEVTMPFS_OBJS := src/misc/devtmpfs/devtmpfs.o
+droid_lkm_devtmpfs-y := src/misc/devtmpfs/devtmpfs_mod.o \
+	src/misc/devtmpfs/devtmpfs.o \
+	src/misc/misc_client.o \
+	$(DEPS_OBJS_KallRecon)
 
-DLM_USERNS_OBJS := src/misc/misc_ksym.o \
+droid_lkm_userns-y := src/misc/userns/userns_mod.o \
+	src/misc/misc_ksym.o \
 	src/misc/misc_layout.o \
 	src/misc/userns/userns_core.o \
 	src/misc/userns/userns_map.o \
@@ -70,48 +72,9 @@ DLM_USERNS_OBJS := src/misc/misc_ksym.o \
 	src/misc/userns/userns_selftest.o \
 	src/misc/userns/userns_captrace.o \
 	src/misc/userns/userns_lsm.o \
-	src/misc/userns/userns_hooks.o
-
-DLM_OBJS := $(DLM_CORE_OBJS)
-DLM_STANDALONE_OBJS :=
-
-ifeq ($(DROID_LKM_STANDALONE_XT),1)
-obj-$(MISC_OPT) += droid_lkm_xt.o
-droid_lkm_xt-y := src/misc/xt/xt_mod.o \
-	$(DLM_XT_OBJS) \
+	src/misc/userns/userns_hooks.o \
 	src/misc/misc_client.o \
 	$(DEPS_OBJS_KallRecon)
-DLM_STANDALONE_OBJS += $(droid_lkm_xt-y)
-else
-ccflags-y += -DDROID_LKM_MISC_HAS_XT
-DLM_OBJS += $(DLM_XT_OBJS)
-endif
-
-ifeq ($(DROID_LKM_STANDALONE_DEVTMPFS),1)
-obj-$(MISC_OPT) += droid_lkm_devtmpfs.o
-droid_lkm_devtmpfs-y := src/misc/devtmpfs/devtmpfs_mod.o \
-	$(DLM_DEVTMPFS_OBJS) \
-	src/misc/misc_client.o \
-	$(DEPS_OBJS_KallRecon)
-DLM_STANDALONE_OBJS += $(droid_lkm_devtmpfs-y)
-else
-ccflags-y += -DDROID_LKM_MISC_HAS_DEVTMPFS
-DLM_OBJS += $(DLM_DEVTMPFS_OBJS)
-endif
-
-ifeq ($(DROID_LKM_STANDALONE_USERNS),1)
-obj-$(MISC_OPT) += droid_lkm_userns.o
-droid_lkm_userns-y := src/misc/userns/userns_mod.o \
-	$(DLM_USERNS_OBJS) \
-	src/misc/misc_client.o \
-	$(DEPS_OBJS_KallRecon)
-DLM_STANDALONE_OBJS += $(droid_lkm_userns-y)
-else
-ccflags-y += -DDROID_LKM_MISC_HAS_USERNS
-DLM_OBJS += $(DLM_USERNS_OBJS)
-endif
-
-droid_lkm_misc-y := $(DLM_OBJS) $(DEPS_OBJS_ALL)
 
 # the locked unmap entry moved twice, pick the unit by what the target kernel
 # carries rather than by a version number
@@ -222,7 +185,7 @@ ccflags-y += -DCONFIG_KERNSC_PATCH -DCONFIG_KERNSC_DISCOVER
 
 .PHONY: all clean module audit-ko
 all:
-	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y) $(droid_lkm_misc-y) $(DLM_STANDALONE_OBJS))))
+	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y) $(droid_lkm_misc-y) $(droid_lkm_xt-y) $(droid_lkm_devtmpfs-y) $(droid_lkm_userns-y))))
 	# 6.18 kbuild derives src from srcroot, older kernels ignore it
 	$(MAKE) -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) modules
 clean:

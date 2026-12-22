@@ -174,9 +174,7 @@ int dlm_client_init(const char *mod_name, u32 feat_mask)
 	err = dlm_client_call_bind(api, THIS_MODULE, feat_mask);
 	if (err) {
 		module_put(api->provider);
-		if (err == -EEXIST)
-			droid_lkm_misc_err("feature already built into droid_lkm_misc.ko\n");
-		else if (err == -EBUSY)
+		if (err == -EBUSY)
 			droid_lkm_misc_err("feature already claimed by another module\n");
 		else
 			droid_lkm_misc_err("failed to bind droid_lkm_misc service API: %d\n",
