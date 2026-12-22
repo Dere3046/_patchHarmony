@@ -50,7 +50,7 @@ export function RuntimeDiagnostics({ lang, snapshot }: { lang: Lang; snapshot: S
         nativeUserns.owner === 'kernel' ? (zh ? '已检测到' : 'Detected')
           : nativeUserns.owner === 'absent' ? (zh ? '未检测到' : 'Not detected') : nativeUserns.owner)}
       {snapshot.miscLoaded && row('droid_lkm_misc',
-        `module: ${misc.module?.state ?? unknown}${misc.service ? ` · service: ${misc.service.state}` : ''} · xt: ${misc.xt?.state ?? (misc.service ? (snapshot.xtLoaded ? 'loaded' : 'off') : unknown)} · devtmpfs: ${misc.devtmpfs?.state ?? (misc.service ? (snapshot.devtmpfsLoaded ? 'loaded' : 'off') : unknown)} · userns: ${misc.userns?.state ?? (misc.service ? (snapshot.usernsLoaded ? 'loaded' : 'off') : unknown)}`)}
+        `module: ${misc.module?.state ?? unknown}${misc.service ? ` · service: ${misc.service.state}` : ''} · xt: ${misc.xt?.state ?? (snapshot.xtLoaded ? 'loaded' : 'off')} · devtmpfs: ${misc.devtmpfs?.state ?? (snapshot.devtmpfsLoaded ? 'loaded' : 'off')} · userns: ${misc.userns?.state ?? (snapshot.usernsLoaded ? 'loaded' : 'off')}`)}
       {user && row('userns', zh
         ? `存活 ${user.live}/${user.limit} · 待回收 ${misc.pending ?? unknown}`
         : `Live ${user.live}/${user.limit} · Pending ${misc.pending ?? unknown}`)}

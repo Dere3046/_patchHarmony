@@ -12,7 +12,7 @@ import {
   type ConfigForm,
   type MiscOrderIssue
 } from '../api/config';
-import { hasKo, hasStandaloneMisc, MODULES, STANDALONE_MISC_MODULES } from '../api/parser';
+import { hasKo, MISC_EXTENSION_MODULES, MODULES } from '../api/parser';
 import { getLangStrings, PARAMS_SCHEMA } from '../i18n';
 import type { Lang, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
 import { CloseIcon } from './Icons';
@@ -55,26 +55,20 @@ export function ParamsPage({
   const { kmi: selectedKmi, modules, extras: extraParams, values } = form;
   const formMain = values.droid_lkm;
   const available = (mod: ModuleName) => hasKo(snapshot.kos, selectedKmi, mod);
-  const standaloneMisc = hasStandaloneMisc(snapshot.kos, selectedKmi);
+  const showMiscExtensions = available('droid_lkm_misc') || MISC_EXTENSION_MODULES.some(available);
   const availCount = MODULES.filter(available).length;
   const availText = zh ? `${availCount} 个可用模块` : `${availCount} available`;
   const multiKmi = snapshot.kmis.length > 1;
   const hasSelection = MODULES.some((mod) => available(mod) && modules.includes(mod));
   const loadedBadge = (loaded: boolean) =>
     loaded && <span className="chip chip-info">{dict.badges.loaded}</span>;
-  const orderIssue = miscOrderError(modules, standaloneMisc);
-  const extraIssue = extraParamError(extraParams, standaloneMisc);
-  const mainPinned = (standaloneMisc
-    ? modules.includes('droid_lkm_userns')
-    : modules.includes('droid_lkm_misc')) && !orderIssue;
-  const miscPinned = standaloneMisc && STANDALONE_MISC_MODULES.some((m) => modules.includes(m)) && !orderIssue;
+  const orderIssue = miscOrderError(modules);
+  const extraIssue = extraParamError(extraParams);
+  const mainPinned = modules.includes('droid_lkm_userns') && !orderIssue;
+  const miscPinned = MISC_EXTENSION_MODULES.some((m) => modules.includes(m)) && !orderIssue;
   const canSubmit = hasSelection && !orderIssue && !extraIssue;
   const orderIssueText = (issue: Exclude<MiscOrderIssue, null>) => {
     switch (issue) {
-      case 'missing-main':
-        return dict.miscNeedsMain;
-      case 'main-after-misc':
-        return dict.miscOrderWrong;
       case 'missing-misc':
         return dict.consumerNeedsMisc;
       case 'misc-after-consumer':
@@ -220,7 +214,7 @@ export function ParamsPage({
           <MduiSwitch
             checked={modules.includes('droid_lkm')}
             disabled={busy || !available('droid_lkm') || mainPinned}
-            onChange={(on) => onChange(setModule(form, 'droid_lkm', on, standaloneMisc))}
+            onChange={(on) => onChange(setModule(form, 'droid_lkm', on))}
           />
         </div>
         {(['droid_lkm_vendor', 'droid_lkm_misc'] as const).map((mod) => {
@@ -229,34 +223,23 @@ export function ParamsPage({
             <div className="row" key={mod}>
               <div className="row-info">
                 <div className="row-label">
-                  {misc ? (standaloneMisc ? dict.miscHostLabel : dict.miscModLabel) : dict.vendorModLabel}
+                  {misc ? dict.miscModLabel : dict.vendorModLabel}
                   {loadedBadge(misc ? snapshot.miscLoaded : snapshot.vendorLoaded)}
                 </div>
                 <div className="row-desc">
-                  {!available(mod)
-                    ? dict.missingKo
-                    : misc
-                      ? standaloneMisc
-                        ? dict.miscHostDesc
-                        : dict.miscModDesc
-                      : dict.vendorModDesc}
+                  {!available(mod) ? dict.missingKo : misc ? dict.miscModDesc : dict.vendorModDesc}
                 </div>
               </div>
               <MduiSwitch
                 checked={modules.includes(mod)}
-                disabled={
-                  busy ||
-                  !available(mod) ||
-                  (misc && !standaloneMisc && !available('droid_lkm')) ||
-                  (misc && miscPinned)
-                }
-                onChange={(on) => onChange(setModule(form, mod, on, standaloneMisc))}
+                disabled={busy || !available(mod) || (misc && miscPinned)}
+                onChange={(on) => onChange(setModule(form, mod, on))}
               />
             </div>
           );
         })}
-        {standaloneMisc &&
-          STANDALONE_MISC_MODULES.map((mod) => {
+        {showMiscExtensions &&
+          MISC_EXTENSION_MODULES.map((mod) => {
             const label =
               mod === 'droid_lkm_xt'
                 ? dict.xtModLabel
@@ -283,7 +266,7 @@ export function ParamsPage({
                 <MduiSwitch
                   checked={modules.includes(mod)}
                   disabled={busy || !available(mod) || !depsAvailable}
-                  onChange={(on) => onChange(setModule(form, mod, on, standaloneMisc))}
+                  onChange={(on) => onChange(setModule(form, mod, on))}
                 />
               </div>
             );
@@ -309,18 +292,13 @@ export function ParamsPage({
       {available('droid_lkm_misc') && (
         <div className="card">
           <div className="card-title">
-            <span>{standaloneMisc ? dict.miscHostParamsTitle : dict.miscParamsTitle}</span>
+            <span>{dict.miscParamsTitle}</span>
           </div>
-          {renderGroup(
-            standaloneMisc ? PARAMS_SCHEMA.miscHost : PARAMS_SCHEMA.misc,
-            values.droid_lkm_misc,
-            {},
-            changeParam('droid_lkm_misc')
-          )}
+          {renderGroup(PARAMS_SCHEMA.misc, values.droid_lkm_misc, {}, changeParam('droid_lkm_misc'))}
         </div>
       )}
 
-      {standaloneMisc && available('droid_lkm_userns') && (
+      {available('droid_lkm_userns') && (
         <div className="card">
           <div className="card-title">
             <span>{dict.usernsParamsTitle}</span>
@@ -400,7 +378,7 @@ export function ParamsPage({
             <mdui-button
               variant="tonal"
               disabled={busy}
-              onClick={() => onChange(fixMiscOrder(form, standaloneMisc))}
+              onClick={() => onChange(fixMiscOrder(form))}
             >
               {dict.fixOrderBtn}
             </mdui-button>

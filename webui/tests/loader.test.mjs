@@ -195,12 +195,12 @@ test('customize.sh orders standalone modules safely and migrates monolithic misc
   );
 });
 
-test('service.sh strips CRLF and surfaces manual-mode misc insmod failures when nothing else loaded', (t) => {
+test('service.sh strips CRLF and legacy misc params, and surfaces manual-mode misc insmod failures', (t) => {
   const root = fixture(t);
   const data = join(root, 'data');
   mkdirSync(data, { recursive: true });
   const cfg = join(data, 'config.conf');
-  writeFileSync(cfg, 'kmi=android15-6.6\r\nmodules=droid_lkm droid_lkm_misc\r\ndroid_lkm_misc=xt=0\r\n');
+  writeFileSync(cfg, 'kmi=android15-6.6\r\nmodules=droid_lkm droid_lkm_misc\r\ndroid_lkm_misc=xt=0 verbose=1\r\n');
 
   const src = readFileSync(new URL('../../module/service.sh', import.meta.url), 'utf8');
   const fns = [
@@ -224,7 +224,7 @@ test('service.sh strips CRLF and surfaces manual-mode misc insmod failures when 
   const manual = harness('manual');
   assert.equal(manual.status, 1);
   assert.doesNotMatch(manual.stdout, /already loaded/);
-  assert.match(manual.stdout, /insmod failed: .*droid_lkm_misc\.ko \[xt=0\]/);
+  assert.match(manual.stdout, /insmod failed: .*droid_lkm_misc\.ko \[verbose=1\]/);
 
   // Boot mode keeps optional misc failure non-fatal
   const boot = harness('boot');

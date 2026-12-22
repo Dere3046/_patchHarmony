@@ -33,10 +33,7 @@ unsigned int droid_lkm_misc_report_count_raw(const char *state);
 int droid_lkm_misc_proc_init(void);
 void droid_lkm_misc_proc_exit(void);
 
-/*
- * Uniform status helpers routed through misc_svc (direct in built-in mode,
- * indirect via droid_lkm_misc service API in standalone consumer modules).
- */
+/* Status helpers routed through misc_svc (host-local or consumer indirect). */
 static inline void droid_lkm_misc_report(const char *name, const char *state,
 					 const char *detail)
 {

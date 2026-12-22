@@ -19,11 +19,10 @@
 | **6.12** | Android 16 | `android16-6.12` |
 | **6.18** | Android 17 | `android17-6.18` |
 
-仅 5.15 至 6.12 构建可选模块 `droid_lkm_misc.ko`（提供 `devtmpfs`、`xt_addrtype`
-及面向部分沙盒场景的模拟用户命名空间，**不支持 Rootless 容器**）。使用
-`DROID_LKM_MISC_STANDALONE=1`（模块安装包默认开启）可将上述能力拆分为独立的
-`droid_lkm_xt.ko`、`droid_lkm_devtmpfs.ko`、`droid_lkm_userns.ko`，由
-`droid_lkm_misc.ko` 作为宿主提供共享服务。
+5.15 至 6.12 额外构建可选扩展模块组：由 `droid_lkm_misc.ko` 作为共享宿主提供
+`khook`、`ti` 与状态面服务，按需加载独立的 `droid_lkm_xt.ko`（`xt_addrtype`）、
+`droid_lkm_devtmpfs.ko`（`devtmpfs`）和 `droid_lkm_userns.ko`（面向部分沙盒场景的
+模拟用户命名空间，**不支持 Rootless 容器**）。
 
 在 `CONFIG_PID_NS=n` 的内核上，内核仍可能持有未计数的引用，因此 `main` 后端将已发布的
 PID 命名空间保留到重启。每次启动全局累计上限为 4096 个，达到上限后新建返回 `ENOSPC`。
@@ -32,8 +31,7 @@ PID 命名空间保留到重启。每次启动全局累计上限为 4096 个，�
 ## 配置与只读诊断
 
 WebUI 按所选 KMI 展示可用模块。开关控制下次加载，已加载标记和功能状态来自运行中的内核。
-内置模式下启用 `droid_lkm_misc` 需要主模块并可分别配置 `devtmpfs`、`xt`、`userns`；
-独立模式下 `droid_lkm_misc` 作为宿主支撑 `droid_lkm_xt`、`droid_lkm_devtmpfs` 与
+`droid_lkm_misc` 作为宿主支撑 `droid_lkm_xt`、`droid_lkm_devtmpfs` 与
 `droid_lkm_userns`（仅 `droid_lkm_userns` 额外依赖主模块）。当前 KMI 缺少可选模块时
 跳过加载，保留配置。刷新状态不会初始化或覆盖配置文件。
 

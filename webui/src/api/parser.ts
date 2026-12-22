@@ -7,12 +7,12 @@ import type {
   FeaturesData,
   HookEntry,
   LayoutEntry,
+  MiscExtensionModuleName,
   MiscStatus,
   ModuleName,
   PidBackendMask,
   RuntimeInfo,
   SavedConfigMap,
-  StandaloneMiscModuleName,
   StatusSnapshot
 } from '../types';
 
@@ -60,7 +60,7 @@ export function parseSavedConfig(text: string): SavedConfigMap {
   };
 }
 
-export const STANDALONE_MISC_MODULES: StandaloneMiscModuleName[] = [
+export const MISC_EXTENSION_MODULES: MiscExtensionModuleName[] = [
   'droid_lkm_xt',
   'droid_lkm_devtmpfs',
   'droid_lkm_userns'
@@ -70,7 +70,7 @@ export const MODULES: ModuleName[] = [
   'droid_lkm',
   'droid_lkm_vendor',
   'droid_lkm_misc',
-  ...STANDALONE_MISC_MODULES
+  ...MISC_EXTENSION_MODULES
 ];
 
 export function hasKo(kos: string[], kmi: string, mod: ModuleName): boolean {
@@ -78,10 +78,6 @@ export function hasKo(kos: string[], kmi: string, mod: ModuleName): boolean {
   return kos.some((path) => path.includes('/'))
     ? kos.includes(`${kmi}/${mod}.ko`)
     : kos.includes(`${mod}.ko`);
-}
-
-export function hasStandaloneMisc(kos: string[], kmi: string): boolean {
-  return STANDALONE_MISC_MODULES.some((mod) => hasKo(kos, kmi, mod));
 }
 
 export function selectKmi(kmis: string[], saved: string, detected: string): string {
