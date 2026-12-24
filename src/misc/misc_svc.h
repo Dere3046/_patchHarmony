@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 dere3046
- *
- * Service facade used by standalone misc consumer modules (xt, devtmpfs,
- * userns) via KallRecon-resolved indirect dispatch in misc_client.c, with
- * host-local dlm_sym/dlm_report provided directly by misc_api.c.
  */
 
 #ifndef DROID_LKM_MISC_SVC_H
@@ -76,4 +72,4 @@ void dlm_api_shutdown(void);
 int dlm_client_init(const char *mod_name, u32 feat_mask);
 void dlm_client_exit(void);
 
-#endif /* DROID_LKM_MISC_SVC_H */
+#endif

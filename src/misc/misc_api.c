@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 dere3046
- *
- * Provider side of the droid_lkm_misc service API: wraps HooKern (ds_hook),
- * Type_info (ti / ds_compat_layout), rodata mapping, symbol lookup, and
- * control-plane status reporting for standalone feature consumer modules.
  */
 
 #include <linux/bitops.h>

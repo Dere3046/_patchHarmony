@@ -1,20 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 dere3046
- *
- * Native LSM security_hook_heads integration for fake user namespace
- * credential lifecycle accounting (cred_prepare, cred_free, cred_transfer).
- *
- * Advantages over hooking prepare_creds() / security_cred_free():
- *   - Zero text patching or kprobe traps on credential hot paths.
- *   - Head-inserted cred_prepare + idempotent cred_free closes the F2
- *     prepare_creds() failure UAF window (both lsm_cred_alloc -ENOMEM and
- *     downstream LSM failure double security_cred_free).
- *   - cred_transfer closes the F1-b KEYCTL_SESSION_TO_PARENT escape vector
- *     where key_change_session_keyring() resets user_ns via stub get_user_ns().
- *   - All struct layouts are read from live BTF; kernels without BTF or
- *     without hlist-based security_hook_heads (e.g. Linux 6.12+ static-call
- *     LSMs) cleanly return -EOPNOTSUPP and fall back to ds_hook.
  */
 
 #include <linux/atomic.h>

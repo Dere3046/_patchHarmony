@@ -431,4 +431,4 @@ struct dentry_operations;
 struct dentry *lookup_one_len(const char *name, struct dentry *base, int len);
 void d_set_d_op(struct dentry *dentry, const struct dentry_operations *op);
 
-#endif /* DROID_LKM_H */
+#endif

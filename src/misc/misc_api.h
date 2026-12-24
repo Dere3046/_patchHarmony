@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 dere3046
- *
- * Service ABI exposed by droid_lkm_misc to standalone optional feature modules
- * (xt, devtmpfs, userns). Resolved once at consumer init via KallRecon without
- * EXPORT_SYMBOL so standalone modules only link KallRecon and indirectly call
- * droid_lkm_misc's HooKern (khook), Type_info (ti), rodata, and status layers.
  */
 
 #ifndef DROID_LKM_MISC_API_H
@@ -57,12 +52,8 @@ struct droid_lkm_misc_api {
 	struct module *provider;
 
 	/*
-	 * Lifecycle: pairs with droid_lkm_misc_api_v1().
-	 *   - bind(): claims feat_mask for owner (promotes the pin taken by
-	 *     droid_lkm_misc_api_v1() into a consumer ref).
-	 *   - unbind(): tears down owner's hooks & status slots; returns true
-	 *     if safe to drop api->provider via module_put() after returning,
-	 *     or false if unremovable hooks remain and provider must stay pinned.
+	 * bind claims feat_mask for owner and adopts the pin from api_v1
+	 * unbind cleans owner hooks and slots, returns true if provider can be put
 	 */
 	int (*bind)(struct module *owner, u32 feat_mask);
 	bool (*unbind)(struct module *owner);
@@ -120,4 +111,4 @@ struct droid_lkm_misc_api {
  */
 const struct droid_lkm_misc_api *droid_lkm_misc_api_v1(void);
 
-#endif /* DROID_LKM_MISC_API_H */
+#endif

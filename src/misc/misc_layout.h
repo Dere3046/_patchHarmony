@@ -107,4 +107,4 @@ void droid_lkm_misc_layout_report(void);
 /* false until the engine vouches for every offset this module dereferences */
 bool droid_lkm_misc_layout_trusted(void);
 
-#endif /* DROID_LKM_MISC_LAYOUT_H */
+#endif

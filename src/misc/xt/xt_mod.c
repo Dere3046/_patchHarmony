@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 dere3046
- *
- * Standalone xt consumer module backed by droid_lkm_misc's service API.
  */
 
 #include <linux/init.h>

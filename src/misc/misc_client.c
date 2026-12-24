@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 dere3046
- *
- * Consumer side of the droid_lkm_misc service API for standalone optional
- * modules (droid_lkm_xt, droid_lkm_devtmpfs, droid_lkm_userns).
- *
- * Links ONLY KallRecon (no HooKern, Type_info, KernCall, or ds_compat.o):
- * pins droid_lkm_misc.ko inside rcu_read_lock(), acquires the service table,
- * and indirectly dispatches all khook/ti/rodata/report operations through it.
  */
 
 #include <linux/err.h>
