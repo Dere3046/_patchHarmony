@@ -26,7 +26,7 @@
 #include "misc.h"
 #include "misc_proc.h"
 
-#define DROID_LKM_MISC_REPORT_SLOTS 32
+#define DROID_LKM_MISC_REPORT_SLOTS 128
 #define DROID_LKM_MISC_REPORT_NAME 28
 #define DROID_LKM_MISC_REPORT_STATE 14
 #define DROID_LKM_MISC_REPORT_DETAIL 72

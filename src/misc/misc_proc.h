@@ -52,6 +52,16 @@ static inline unsigned int droid_lkm_misc_report_count(const char *state)
 	return dlm_report_count(state);
 }
 
+static inline void droid_lkm_misc_report_counted(const char *name,
+						 const char *what,
+						 unsigned int count)
+{
+	char detail[72];
+
+	scnprintf(detail, sizeof(detail), "%u %s", count, what);
+	droid_lkm_misc_report(name, "ready", detail);
+}
+
 /* Header-only procfs text read & seek helpers shared without linking misc_proc.o. */
 static inline ssize_t droid_lkm_misc_proc_read_text(char __user *ubuf,
 						    size_t count, loff_t *ppos,

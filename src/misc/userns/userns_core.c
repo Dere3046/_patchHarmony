@@ -49,6 +49,7 @@ static __nocfi noinline void droid_lkm_userns_free_work(struct work_struct *work
 	if (u->uns.parent && u->uns.parent != droid_lkm_userns_init_uns)
 		parent = droid_lkm_userns_from_ns(u->uns.parent);
 
+	droid_lkm_userns_map_free(u);
 	droid_lkm_misc_ks.proc_free_inum(u->uns.ns.inum);
 	kfree(u);
 
@@ -399,6 +400,11 @@ int droid_lkm_userns_init(void)
 	if (ret)
 		droid_lkm_misc_warn("id map files unavailable: %d\n", ret);
 
+	ret = droid_lkm_userns_ids_init();
+	if (ret) {
+		droid_lkm_misc_warn("id translation unavailable: %d\n", ret);
+	}
+
 	droid_lkm_misc_report("userns", "ready",
 			      "unshare clone namespace entry credential swap mount");
 	droid_lkm_misc_report("userns cap trace", droid_lkm_userns_captrace_on ?
@@ -437,6 +443,7 @@ void droid_lkm_userns_exit(void)
 {
 	unsigned int live;
 
+	droid_lkm_userns_ids_exit();
 	droid_lkm_userns_proc_exit();
 	droid_lkm_userns_captrace_exit();
 	droid_lkm_userns_hooks_exit();

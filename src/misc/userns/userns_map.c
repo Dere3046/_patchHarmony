@@ -6,12 +6,91 @@
  * than UID_GID_MAP_MAX_BASE_EXTENTS entries.
  */
 
+#include <linux/slab.h>
 #include <linux/string.h>
 
 #include "misc.h"
 #include "userns.h"
 
 #define DROID_LKM_UID_UNMAPPED DROID_LKM_USERNS_ID_UNMAPPED
+
+static void droid_lkm_extents_sort(struct uid_gid_extent *arr,
+				   unsigned int count, bool by_lower)
+{
+	unsigned int i, j;
+
+	for (i = 1; i < count; i++) {
+		struct uid_gid_extent key = arr[i];
+		u32 k = by_lower ? key.lower_first : key.first;
+
+		j = i;
+		while (j > 0) {
+			u32 prev = by_lower ? arr[j - 1].lower_first :
+					      arr[j - 1].first;
+
+			if (prev <= k) {
+				break;
+			}
+			arr[j] = arr[j - 1];
+			j--;
+		}
+		arr[j] = key;
+	}
+}
+
+static u32 droid_lkm_map_id_range_down_max(unsigned int extents,
+					   const struct uid_gid_extent *arr,
+					   u32 id, u32 count)
+{
+	unsigned int lo = 0, hi = extents;
+	u32 id2 = id + count - 1;
+
+	if (!arr) {
+		return DROID_LKM_UID_UNMAPPED;
+	}
+
+	while (lo < hi) {
+		unsigned int mid = lo + (hi - lo) / 2;
+		u32 first = arr[mid].first;
+		u32 last = first + arr[mid].count - 1;
+
+		if (id < first) {
+			hi = mid;
+		} else if (id > last) {
+			lo = mid + 1;
+		} else if (id2 <= last) {
+			return (id - first) + arr[mid].lower_first;
+		} else {
+			return DROID_LKM_UID_UNMAPPED;
+		}
+	}
+	return DROID_LKM_UID_UNMAPPED;
+}
+
+static u32 droid_lkm_map_id_up_max(unsigned int extents,
+				   const struct uid_gid_extent *arr, u32 id)
+{
+	unsigned int lo = 0, hi = extents;
+
+	if (!arr) {
+		return DROID_LKM_UID_UNMAPPED;
+	}
+
+	while (lo < hi) {
+		unsigned int mid = lo + (hi - lo) / 2;
+		u32 first = arr[mid].lower_first;
+		u32 last = first + arr[mid].count - 1;
+
+		if (id < first) {
+			hi = mid;
+		} else if (id > last) {
+			lo = mid + 1;
+		} else {
+			return (id - first) + arr[mid].first;
+		}
+	}
+	return DROID_LKM_UID_UNMAPPED;
+}
 
 static u32 droid_lkm_map_id_range_down_base(unsigned int extents,
 					    struct uid_gid_map *map,
@@ -41,10 +120,13 @@ static u32 droid_lkm_map_id_range_down(struct uid_gid_map *map, u32 id, u32 coun
 {
 	unsigned int extents = map->nr_extents;
 
-	if (extents > UID_GID_MAP_MAX_BASE_EXTENTS)
+	if (extents > UID_GID_MAP_MAX_EXTENTS) {
 		return DROID_LKM_UID_UNMAPPED;
-
-	return droid_lkm_map_id_range_down_base(extents, map, id, count);
+	}
+	if (extents <= UID_GID_MAP_MAX_BASE_EXTENTS) {
+		return droid_lkm_map_id_range_down_base(extents, map, id, count);
+	}
+	return droid_lkm_map_id_range_down_max(extents, map->forward, id, count);
 }
 
 static u32 droid_lkm_map_id_up_base(unsigned int extents, struct uid_gid_map *map,
@@ -67,13 +149,15 @@ static u32 droid_lkm_map_id_up(struct uid_gid_map *map, u32 id)
 {
 	unsigned int extents = map->nr_extents;
 
-	if (extents > UID_GID_MAP_MAX_BASE_EXTENTS)
+	if (extents > UID_GID_MAP_MAX_EXTENTS) {
 		return DROID_LKM_UID_UNMAPPED;
-
-	return droid_lkm_map_id_up_base(extents, map, id);
+	}
+	if (extents <= UID_GID_MAP_MAX_BASE_EXTENTS) {
+		return droid_lkm_map_id_up_base(extents, map, id);
+	}
+	return droid_lkm_map_id_up_max(extents, map->reverse, id);
 }
 
-/* Only inline extents are accepted. Copy before translating or formatting. */
 void droid_lkm_userns_map_snapshot(const struct droid_lkm_userns *u, bool is_uid,
 				    struct uid_gid_map *copy)
 {
@@ -84,6 +168,72 @@ void droid_lkm_userns_map_snapshot(const struct droid_lkm_userns *u, bool is_uid
 		seq = read_seqcount_begin(&u->map_seq);
 		*copy = *map;
 	} while (read_seqcount_retry(&u->map_seq, seq));
+}
+
+int droid_lkm_userns_map_install(struct droid_lkm_userns *u, bool is_uid,
+				 const struct uid_gid_extent *extents,
+				 unsigned int nr_extents)
+{
+	struct uid_gid_map *map = is_uid ? &u->uns.uid_map : &u->uns.gid_map;
+	struct uid_gid_extent *fwd = NULL, *rev = NULL;
+	unsigned long flags;
+	unsigned int i;
+
+	if (!nr_extents || nr_extents > UID_GID_MAP_MAX_EXTENTS) {
+		return -EINVAL;
+	}
+
+	if (nr_extents > UID_GID_MAP_MAX_BASE_EXTENTS) {
+		fwd = kmalloc_array(nr_extents, sizeof(*fwd), GFP_KERNEL);
+		if (!fwd) {
+			return -ENOMEM;
+		}
+		rev = kmalloc_array(nr_extents, sizeof(*rev), GFP_KERNEL);
+		if (!rev) {
+			kfree(fwd);
+			return -ENOMEM;
+		}
+		memcpy(fwd, extents, nr_extents * sizeof(*fwd));
+		memcpy(rev, extents, nr_extents * sizeof(*rev));
+		droid_lkm_extents_sort(fwd, nr_extents, false);
+		droid_lkm_extents_sort(rev, nr_extents, true);
+	}
+
+	local_irq_save(flags);
+	write_seqcount_begin(&u->map_seq);
+	if (nr_extents <= UID_GID_MAP_MAX_BASE_EXTENTS) {
+		for (i = 0; i < nr_extents; i++) {
+			map->extent[i] = extents[i];
+		}
+		map->nr_extents = nr_extents;
+	} else {
+		map->forward = fwd;
+		map->reverse = rev;
+		smp_wmb();
+		map->nr_extents = nr_extents;
+	}
+	write_seqcount_end(&u->map_seq);
+	local_irq_restore(flags);
+	return 0;
+}
+
+static void droid_lkm_map_free_one(struct uid_gid_map *map)
+{
+	if (map->nr_extents > UID_GID_MAP_MAX_BASE_EXTENTS) {
+		kfree(map->forward);
+		kfree(map->reverse);
+		map->forward = NULL;
+		map->reverse = NULL;
+	}
+}
+
+void droid_lkm_userns_map_free(struct droid_lkm_userns *u)
+{
+	if (!u) {
+		return;
+	}
+	droid_lkm_map_free_one(&u->uns.uid_map);
+	droid_lkm_map_free_one(&u->uns.gid_map);
 }
 
 u32 droid_lkm_userns_map_down(const struct droid_lkm_userns *u, u32 id, bool is_uid)
@@ -324,6 +474,38 @@ void droid_lkm_userns_map_selftest(void)
 		    droid_lkm_userns_map_up(&probe, 1001, is_uid) !=
 			DROID_LKM_USERNS_ID_UNMAPPED)
 			bad++;
+	}
+
+	{
+		struct uid_gid_extent exts[6];
+		unsigned int i;
+
+		memset(&probe, 0, sizeof(probe));
+		seqcount_init(&probe.map_seq);
+		for (i = 0; i < 6; i++) {
+			exts[i].first = (5 - i) * 10;
+			exts[i].lower_first = 1000 + (5 - i) * 10;
+			exts[i].count = 5;
+		}
+		if (droid_lkm_userns_map_install(&probe, true, exts, 6)) {
+			bad++;
+		} else {
+			for (i = 0; i < 6; i++) {
+				if (droid_lkm_userns_map_down(&probe, i * 10, true) !=
+				    1000 + i * 10) {
+					bad++;
+				}
+				if (droid_lkm_userns_map_up(&probe, 1000 + i * 10, true) !=
+				    i * 10) {
+					bad++;
+				}
+			}
+			if (droid_lkm_userns_map_down(&probe, 100, true) !=
+			    DROID_LKM_USERNS_ID_UNMAPPED) {
+				bad++;
+			}
+			droid_lkm_userns_map_free(&probe);
+		}
 	}
 
 	if (bad)

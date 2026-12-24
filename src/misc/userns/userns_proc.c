@@ -46,6 +46,7 @@
 #include <linux/pid.h>
 #include <linux/pid_namespace.h>
 #include <linux/proc_fs.h>
+#include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/user_namespace.h>
 #include <linux/mutex.h>
@@ -58,8 +59,7 @@
 
 static DEFINE_MUTEX(droid_lkm_userns_proc_mutex);
 
-/* room for up to UID_GID_MAP_MAX_BASE_EXTENTS lines and the setgroups answer */
-#define DROID_LKM_USERNS_MAP_TEXT 512
+#define DROID_LKM_USERNS_MAP_TEXT PAGE_SIZE
 
 struct droid_lkm_userns_proc_file {
 	const char *name;
@@ -100,27 +100,36 @@ static struct dentry *(*droid_lkm_userns_proc_tid_orig)(struct inode *dir,
 static int droid_lkm_userns_map_text(const struct uid_gid_map *map, char *buf,
 				     int size)
 {
-	const struct uid_gid_extent *ext = map->extent;
 	unsigned int extents = map->nr_extents;
+	const struct uid_gid_extent *ext;
 	unsigned int i;
 	int len = 0;
 
-	if (extents > UID_GID_MAP_MAX_BASE_EXTENTS)
+	if (extents > UID_GID_MAP_MAX_EXTENTS) {
 		return -EIO;
+	}
+	ext = extents <= UID_GID_MAP_MAX_BASE_EXTENTS ? map->extent : map->forward;
+	if (extents && !ext) {
+		return -EIO;
+	}
 
 	for (i = 0; i < extents; i++) {
-		if (!ext[i].count)
+		if (!ext[i].count) {
 			continue;
-
+		}
 		len += scnprintf(buf + len, size - len, "%10u %10u %10u\n",
-			ext[i].first, ext[i].lower_first, ext[i].count);
+				 ext[i].first, ext[i].lower_first, ext[i].count);
+		if (len >= size - 1) {
+			break;
+		}
 	}
 
 	return len;
 }
 
 static int droid_lkm_userns_map_parse(const char *buf, size_t count,
-				      struct uid_gid_map *new_map)
+				      struct uid_gid_extent *out,
+				      unsigned int *nr_out)
 {
 	const char *p = buf;
 	const char *end = buf + count;
@@ -128,86 +137,86 @@ static int droid_lkm_userns_map_parse(const char *buf, size_t count,
 	u64 v[3];
 	u32 first_i, last_i, lower_i, lower_last_i;
 	u32 first_j, last_j, lower_j, lower_last_j;
-	int i, j, digits;
-
-	memset(new_map, 0, sizeof(*new_map));
+	unsigned int i, j;
+	int digits;
 
 	while (p < end) {
-		/* Skip leading blank lines / spaces */
-		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
+		while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) {
 			p++;
-
-		if (p >= end)
+		}
+		if (p >= end) {
 			break;
-
-		if (extents >= UID_GID_MAP_MAX_BASE_EXTENTS)
+		}
+		if (extents >= UID_GID_MAP_MAX_EXTENTS) {
 			return -EINVAL;
+		}
 
 		for (i = 0; i < 3; i++) {
 			v[i] = 0;
 			digits = 0;
 
-			while (p < end && (*p == ' ' || *p == '\t'))
+			while (p < end && (*p == ' ' || *p == '\t')) {
 				p++;
-
+			}
 			while (p < end && *p >= '0' && *p <= '9') {
 				v[i] = v[i] * 10 + (*p - '0');
-				if (v[i] > 4294967295ULL)
+				if (v[i] > 4294967295ULL) {
 					return -EINVAL;
+				}
 				p++;
 				digits++;
 			}
-
-			if (!digits)
+			if (!digits) {
 				return -EINVAL;
+			}
 		}
 
-		/* Skip trailing spaces in line */
-		while (p < end && (*p == ' ' || *p == '\t'))
+		while (p < end && (*p == ' ' || *p == '\t')) {
 			p++;
-
-		/* Expect newline or end of buffer */
-		if (p < end && *p != '\n' && *p != '\r')
+		}
+		if (p < end && *p != '\n' && *p != '\r') {
 			return -EINVAL;
-
-		if (p < end)
+		}
+		if (p < end) {
 			p++;
-
-		/* upstream's range checks: no INVALID_UID endpoint, no zero count, no wrap */
+		}
 		if (v[2] == 0 || v[0] == 4294967295ULL || v[1] == 4294967295ULL ||
-		    v[0] + v[2] > 4294967295ULL || v[1] + v[2] > 4294967295ULL)
+		    v[0] + v[2] > 4294967295ULL || v[1] + v[2] > 4294967295ULL) {
 			return -EINVAL;
+		}
 
-		new_map->extent[extents].first = (u32)v[0];
-		new_map->extent[extents].lower_first = (u32)v[1];
-		new_map->extent[extents].count = (u32)v[2];
+		out[extents].first = (u32)v[0];
+		out[extents].lower_first = (u32)v[1];
+		out[extents].count = (u32)v[2];
 		extents++;
 	}
 
-	if (extents == 0)
+	if (extents == 0) {
 		return -EINVAL;
+	}
 
-	/* mappings must not overlap in either namespace */
 	for (i = 0; i < extents; i++) {
-		first_i = new_map->extent[i].first;
-		last_i = first_i + new_map->extent[i].count - 1;
-		lower_i = new_map->extent[i].lower_first;
-		lower_last_i = lower_i + new_map->extent[i].count - 1;
+		first_i = out[i].first;
+		last_i = first_i + out[i].count - 1;
+		lower_i = out[i].lower_first;
+		lower_last_i = lower_i + out[i].count - 1;
 
 		for (j = i + 1; j < extents; j++) {
-			first_j = new_map->extent[j].first;
-			last_j = first_j + new_map->extent[j].count - 1;
-			lower_j = new_map->extent[j].lower_first;
-			lower_last_j = lower_j + new_map->extent[j].count - 1;
+			first_j = out[j].first;
+			last_j = first_j + out[j].count - 1;
+			lower_j = out[j].lower_first;
+			lower_last_j = lower_j + out[j].count - 1;
 
-			if (first_i <= last_j && first_j <= last_i)
+			if (first_i <= last_j && first_j <= last_i) {
 				return -EINVAL;
-			if (lower_i <= lower_last_j && lower_j <= lower_last_i)
+			}
+			if (lower_i <= lower_last_j && lower_j <= lower_last_i) {
 				return -EINVAL;
+			}
 		}
 	}
 
-	new_map->nr_extents = extents;
+	*nr_out = extents;
 	return 0;
 }
 
@@ -286,18 +295,26 @@ static ssize_t droid_lkm_userns_map_read(char __user *ubuf, size_t count,
 {
 	struct droid_lkm_userns *u = droid_lkm_userns_from_ns(ns);
 	struct uid_gid_map map;
-	char text[DROID_LKM_USERNS_MAP_TEXT];
+	ssize_t ret;
+	char *text;
 	int len;
 
-	if (u)
+	if (u) {
 		droid_lkm_userns_map_snapshot(u, is_uid, &map);
-	else if (ns && ns == droid_lkm_userns_init_uns)
+	} else if (ns && ns == droid_lkm_userns_init_uns) {
 		map = is_uid ? ns->uid_map : ns->gid_map;
-	else
+	} else {
 		return -EIO;
+	}
 
-	len = droid_lkm_userns_map_text(&map, text, sizeof(text));
-	return len < 0 ? len : droid_lkm_misc_proc_read_text(ubuf, count, ppos, text, len);
+	text = kmalloc(DROID_LKM_USERNS_MAP_TEXT, GFP_KERNEL);
+	if (!text) {
+		return -ENOMEM;
+	}
+	len = droid_lkm_userns_map_text(&map, text, DROID_LKM_USERNS_MAP_TEXT);
+	ret = len < 0 ? len : droid_lkm_misc_proc_read_text(ubuf, count, ppos, text, len);
+	kfree(text);
+	return ret;
 }
 
 /*
@@ -324,26 +341,29 @@ static bool droid_lkm_file_ns_capable(const struct file *file,
 static bool droid_lkm_userns_map_permitted(const struct file *file,
 					   const struct droid_lkm_userns *u,
 					   int cap_setid,
-					   const struct uid_gid_map *new_map)
+					   const struct uid_gid_extent *extents,
+					   unsigned int nr_extents)
 {
 	const struct cred *cred = file->f_cred;
 	u32 id;
 
-	if (u->privileged)
+	if (u->privileged) {
 		return true;
-
-	if (new_map->nr_extents == 1 && new_map->extent[0].count == 1 &&
-	    uid_eq(u->uns.owner, cred->euid)) {
-		id = new_map->extent[0].lower_first;	/* already global */
-		if (cap_setid == CAP_SETUID && uid_eq(KUIDT_INIT(id), cred->euid))
-			return true;
-		if (cap_setid == CAP_SETGID &&
-		    !(READ_ONCE(u->uns.flags) & USERNS_SETGROUPS_ALLOWED) &&
-		    gid_eq(KGIDT_INIT(id), cred->egid))
-			return true;
 	}
 
-	/* the host's root keeps the kernel's own power over every namespace */
+	if (nr_extents == 1 && extents[0].count == 1 &&
+	    uid_eq(u->uns.owner, cred->euid)) {
+		id = extents[0].lower_first;
+		if (cap_setid == CAP_SETUID && uid_eq(KUIDT_INIT(id), cred->euid)) {
+			return true;
+		}
+		if (cap_setid == CAP_SETGID &&
+		    !(READ_ONCE(u->uns.flags) & USERNS_SETGROUPS_ALLOWED) &&
+		    gid_eq(KGIDT_INIT(id), cred->egid)) {
+			return true;
+		}
+	}
+
 	return droid_lkm_file_ns_capable(file, u->uns.parent ? u->uns.parent : droid_lkm_userns_init_uns, cap_setid);
 }
 
@@ -352,98 +372,91 @@ static ssize_t droid_lkm_userns_map_write_internal(struct file *file, const char
 {
 	struct user_namespace *ns = file->private_data;
 	struct droid_lkm_userns *u;
-	struct uid_gid_map *map;
-	struct uid_gid_map new_map;
-	unsigned long flags;
-	char text[DROID_LKM_USERNS_MAP_TEXT];
+	struct uid_gid_extent *extents = NULL;
+	unsigned int nr_extents = 0, i;
+	char *text = NULL;
 	bool *written;
-	int ret, i;
+	int ret;
 
-	/* upstream: one write, at the beginning, of less than a page */
-	if (*ppos != 0 || count >= sizeof(text))
+	if (*ppos != 0 || count >= DROID_LKM_USERNS_MAP_TEXT || !count) {
 		return -EINVAL;
-
-	/*
-	 * the initial namespace's map is already identity and upstream refuses a second write, so
-	 * this is refused too
-	 */
-	if (!ns || ns == droid_lkm_userns_init_uns)
+	}
+	if (!ns || ns == droid_lkm_userns_init_uns) {
 		return -EPERM;
+	}
 
 	u = droid_lkm_userns_from_ns(ns);
-	if (!u)
+	if (!u) {
 		return -EPERM;
-
-	map = is_uid ? &ns->uid_map : &ns->gid_map;
+	}
 	written = is_uid ? &u->uid_written : &u->gid_written;
 
-	if (!count)
-		return -EINVAL;
-
-	if (copy_from_user(text, ubuf, count))
-		return -EFAULT;
+	text = kmalloc(DROID_LKM_USERNS_MAP_TEXT, GFP_KERNEL);
+	if (!text) {
+		return -ENOMEM;
+	}
+	extents = kmalloc_array(UID_GID_MAP_MAX_EXTENTS, sizeof(*extents), GFP_KERNEL);
+	if (!extents) {
+		kfree(text);
+		return -ENOMEM;
+	}
+	if (copy_from_user(text, ubuf, count)) {
+		ret = -EFAULT;
+		goto out_free;
+	}
 	text[count] = 0;
 
-	if (droid_lkm_misc_mutex_lock_killable(&droid_lkm_userns_proc_mutex))
-		return -EINTR;
+	if (droid_lkm_misc_mutex_lock_killable(&droid_lkm_userns_proc_mutex)) {
+		ret = -EINTR;
+		goto out_free;
+	}
 
-	/*
-	 * upstream kernel/user_namespace.c map_write():
-	 * The caller must have the capability to setuid or setgid in the
-	 * parent user namespace, or the capability to setuid or setgid in
-	 * the user namespace itself.
-	 */
 	ret = -EPERM;
 	if (!droid_lkm_file_ns_capable(file, ns->parent, is_uid ? CAP_SETUID : CAP_SETGID) &&
-	    !droid_lkm_file_ns_capable(file, ns, CAP_SYS_ADMIN))
+	    !droid_lkm_file_ns_capable(file, ns, CAP_SYS_ADMIN)) {
 		goto out;
-
-	/* one successful write; the default map does not count as one */
-	if (*written)
+	}
+	if (*written) {
 		goto out;
+	}
 
-	ret = droid_lkm_userns_map_parse(text, count, &new_map);
-	if (ret)
+	ret = droid_lkm_userns_map_parse(text, count, extents, &nr_extents);
+	if (ret) {
 		goto out;
+	}
 
-	/*
-	 * the file carries ids in the parent's space, the map stores global ids; a
-	 * range the parent does not map cannot be written
-	 */
-	for (i = 0; i < new_map.nr_extents; i++) {
+	for (i = 0; i < nr_extents; i++) {
 		u32 global = droid_lkm_userns_map_parent_down(u,
-				new_map.extent[i].lower_first,
-				new_map.extent[i].count, is_uid);
+				extents[i].lower_first,
+				extents[i].count, is_uid);
 
 		if (global == DROID_LKM_USERNS_ID_UNMAPPED) {
 			ret = -EPERM;
 			goto out;
 		}
-		new_map.extent[i].lower_first = global;
+		extents[i].lower_first = global;
 	}
 
 	if (!droid_lkm_userns_map_permitted(file, u,
 					    is_uid ? CAP_SETUID : CAP_SETGID,
-					    &new_map)) {
+					    extents, nr_extents)) {
 		ret = -EPERM;
 		goto out;
 	}
 
-	/* proc_mutex serializes writers. Readers can run in atomic context. */
-	local_irq_save(flags);
-	write_seqcount_begin(&u->map_seq);
-	for (i = 0; i < new_map.nr_extents; i++)
-		map->extent[i] = new_map.extent[i];
-	map->nr_extents = new_map.nr_extents;
-	write_seqcount_end(&u->map_seq);
-	local_irq_restore(flags);
+	ret = droid_lkm_userns_map_install(u, is_uid, extents, nr_extents);
+	if (ret) {
+		goto out;
+	}
 	*written = true;
 
 	*ppos += count;
 	ret = count;
 out:
 	mutex_unlock(&droid_lkm_userns_proc_mutex);
-
+out_free:
+	kfree(extents);
+	kfree(text);
 	return ret;
 }
 

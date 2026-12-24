@@ -85,6 +85,9 @@ void droid_lkm_userns_captrace_exit(void);
 int droid_lkm_userns_proc_init(void);
 void droid_lkm_userns_proc_exit(void);
 
+int droid_lkm_userns_ids_init(void);
+void droid_lkm_userns_ids_exit(void);
+
 /* layers two and three of the install time self test */
 void droid_lkm_userns_selftest_run(void);
 
@@ -130,6 +133,10 @@ bool droid_lkm_userns_is_resident(void);
 
 void droid_lkm_userns_map_snapshot(const struct droid_lkm_userns *u, bool is_uid,
 				    struct uid_gid_map *copy);
+int droid_lkm_userns_map_install(struct droid_lkm_userns *u, bool is_uid,
+				 const struct uid_gid_extent *extents,
+				 unsigned int nr_extents);
+void droid_lkm_userns_map_free(struct droid_lkm_userns *u);
 u32 droid_lkm_userns_map_down(const struct droid_lkm_userns *u, u32 id, bool is_uid);
 u32 droid_lkm_userns_map_up(const struct droid_lkm_userns *u, u32 id, bool is_uid);
 u32 droid_lkm_userns_map_parent_down(const struct droid_lkm_userns *u, u32 id,

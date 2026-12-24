@@ -52,6 +52,62 @@ droid_lkm_misc-y := src/misc/misc_main.o \
 droid_lkm_xt-y := src/misc/xt/xt_mod.o \
 	src/misc/xt/xt_reg.o \
 	src/misc/xt/xt_addrtype.o \
+	src/misc/xt/xt_AUDIT.o \
+	src/misc/xt/xt_CHECKSUM.o \
+	src/misc/xt/xt_CLASSIFY.o \
+	src/misc/xt/xt_DSCP.o \
+	src/misc/xt/xt_HL.o \
+	src/misc/xt/xt_HMARK.o \
+	src/misc/xt/xt_LED.o \
+	src/misc/xt/xt_LOG.o \
+	src/misc/xt/xt_MASQUERADE.o \
+	src/misc/xt/xt_NETMAP.o \
+	src/misc/xt/xt_NFLOG.o \
+	src/misc/xt/xt_NFQUEUE.o \
+	src/misc/xt/xt_RATEEST.o \
+	src/misc/xt/xt_SECMARK.o \
+	src/misc/xt/xt_TCPMSS.o \
+	src/misc/xt/xt_TCPOPTSTRIP.o \
+	src/misc/xt/xt_TEE.o \
+	src/misc/xt/xt_TPROXY.o \
+	src/misc/xt/xt_TRACE.o \
+	src/misc/xt/xt_cgroup.o \
+	src/misc/xt/xt_cluster.o \
+	src/misc/xt/xt_comment.o \
+	src/misc/xt/xt_connlabel.o \
+	src/misc/xt/xt_connlimit.o \
+	src/misc/xt/xt_conntrack.o \
+	src/misc/xt/xt_cpu.o \
+	src/misc/xt/xt_dccp.o \
+	src/misc/xt/xt_devgroup.o \
+	src/misc/xt/xt_dscp.o \
+	src/misc/xt/xt_ecn.o \
+	src/misc/xt/xt_esp.o \
+	src/misc/xt/xt_hl.o \
+	src/misc/xt/xt_ipcomp.o \
+	src/misc/xt/xt_iprange.o \
+	src/misc/xt/xt_l2tp.o \
+	src/misc/xt/xt_length.o \
+	src/misc/xt/xt_limit.o \
+	src/misc/xt/xt_mac.o \
+	src/misc/xt/xt_mark.o \
+	src/misc/xt/xt_multiport.o \
+	src/misc/xt/xt_nat.o \
+	src/misc/xt/xt_owner.o \
+	src/misc/xt/xt_pkttype.o \
+	src/misc/xt/xt_policy.o \
+	src/misc/xt/xt_quota.o \
+	src/misc/xt/xt_rateest.o \
+	src/misc/xt/xt_realm.o \
+	src/misc/xt/xt_sctp.o \
+	src/misc/xt/xt_socket.o \
+	src/misc/xt/xt_state.o \
+	src/misc/xt/xt_statistic.o \
+	src/misc/xt/xt_string.o \
+	src/misc/xt/xt_tcpmss.o \
+	src/misc/xt/xt_tcpudp.o \
+	src/misc/xt/xt_time.o \
+	src/misc/xt/xt_u32.o \
 	src/misc/misc_client.o \
 	$(DEPS_OBJS_KallRecon)
 
@@ -69,6 +125,7 @@ droid_lkm_userns-y := src/misc/userns/userns_mod.o \
 	src/misc/userns/userns_nsops.o \
 	src/misc/userns/userns_owner.o \
 	src/misc/userns/userns_proc.o \
+	src/misc/userns/userns_ids.o \
 	src/misc/userns/userns_selftest.o \
 	src/misc/userns/userns_captrace.o \
 	src/misc/userns/userns_lsm.o \

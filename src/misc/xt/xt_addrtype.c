@@ -26,10 +26,10 @@
 #include <linux/netfilter/x_tables.h>
 
 #include "misc.h"
+#include "misc_proc.h"
+#include "xt_reg.h"
 
 struct droid_lkm_xt_ksym {
-	typeof(&xt_register_matches)	xt_register_matches;
-	typeof(&xt_unregister_matches)	xt_unregister_matches;
 	typeof(&inet_dev_addr_type)	inet_dev_addr_type;
 #if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
 	typeof(&ipv6_chk_addr)		ipv6_chk_addr;
@@ -234,8 +234,6 @@ static int droid_lkm_xt_addrtype_resolve(void)
 		const char *name;
 		void **slot;
 	} syms[] = {
-		{ "xt_register_matches", (void **)&droid_lkm_xt_ks.xt_register_matches },
-		{ "xt_unregister_matches", (void **)&droid_lkm_xt_ks.xt_unregister_matches },
 		{ "inet_dev_addr_type", (void **)&droid_lkm_xt_ks.inet_dev_addr_type },
 #if IS_ENABLED(CONFIG_IP6_NF_IPTABLES)
 		{ "ipv6_chk_addr", (void **)&droid_lkm_xt_ks.ipv6_chk_addr },
@@ -258,16 +256,31 @@ static int droid_lkm_xt_addrtype_resolve(void)
 
 __nocfi noinline int droid_lkm_misc_xt_addrtype_init(void)
 {
-	int ret = droid_lkm_xt_addrtype_resolve();
+	int ret;
 
-	if (ret)
-		return ret;
+	ret = droid_lkm_xt_addrtype_resolve();
+	if (ret) {
+		droid_lkm_misc_report("xt/addrtype", "unsupported",
+				      "symbol missing");
+		return 1;
+	}
 
-	return droid_lkm_xt_ks.xt_register_matches(addrtype_mt_reg, ARRAY_SIZE(addrtype_mt_reg));
+	ret = droid_lkm_xt_register_matches(addrtype_mt_reg,
+					    ARRAY_SIZE(addrtype_mt_reg));
+	if (ret) {
+		droid_lkm_misc_warn("xt addrtype register failed: %d\n", ret);
+		droid_lkm_misc_report("xt/addrtype", "unsupported",
+				      "registration failed");
+		return 1;
+	}
+
+	droid_lkm_misc_report_counted("xt/addrtype", "matches",
+				      ARRAY_SIZE(addrtype_mt_reg));
+	return 0;
 }
 
 __nocfi noinline void droid_lkm_misc_xt_addrtype_exit(void)
 {
-	if (droid_lkm_xt_ks.xt_unregister_matches)
-		droid_lkm_xt_ks.xt_unregister_matches(addrtype_mt_reg, ARRAY_SIZE(addrtype_mt_reg));
+	droid_lkm_xt_unregister_matches(addrtype_mt_reg,
+					ARRAY_SIZE(addrtype_mt_reg));
 }
