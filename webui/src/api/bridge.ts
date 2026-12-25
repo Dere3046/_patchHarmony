@@ -151,7 +151,7 @@ export async function fetchStatus(): Promise<StatusSnapshot> {
     'echo "###PHDROID:kos###"',
     'for f in "$MODDIR"/bin/*/*.ko; do [ -f "$f" ] && printf "%s\\n" "${f#"$MODDIR"/bin/}"; done',
     'echo "###PHDROID:modules###"',
-    'grep -E "^droid_lkm(_vendor|_misc|_xt|_devtmpfs|_userns)? " /proc/modules 2>/dev/null || true',
+    'grep -E "^droid_lkm(_vendor)? " /proc/modules 2>/dev/null || true',
     'echo "###PHDROID:config###"',
     '[ -f "$CFG" ] && cat "$CFG"',
     'echo',
@@ -159,8 +159,6 @@ export async function fetchStatus(): Promise<StatusSnapshot> {
     'for p in /sys/module/droid_lkm/parameters/*; do [ -e "$p" ] && printf "%s=%s\\n" "${p##*/}" "$(cat "$p" 2>/dev/null)"; done',
     'echo "###PHDROID:params_droid_lkm_vendor###"',
     'for n in ghost ghost_match ghost_stats ddl_stats; do p=/sys/module/droid_lkm_vendor/parameters/$n; [ -r "$p" ] && printf "%s=%s\\n" "$n" "$(cat "$p" 2>/dev/null)"; done',
-    'echo "###PHDROID:misc###"',
-    '[ -r /proc/droid_lkm_misc/status ] && cat /proc/droid_lkm_misc/status 2>/dev/null || true',
     'echo "###PHDROID:features###"',
     '[ -r /proc/droid_lkm/features ] && cat /proc/droid_lkm/features 2>/dev/null || true'
   ].join('\n');

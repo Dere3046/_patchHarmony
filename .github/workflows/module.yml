@@ -49,16 +49,6 @@ jobs:
             exit 1
           fi
 
-      - name: Relocation audit
-        run: |
-          extra=""
-          if [ "${{ matrix.variant }}" = "native" ]; then
-            extra="DROID_LKM_NATIVE_PID=1"
-          elif [ "${{ matrix.variant }}" = "both" ]; then
-            extra="DROID_LKM_PID_BOTH=1"
-          fi
-          make VER=${{ matrix.target.kmi }} $extra audit-ko
-
       - uses: actions/upload-artifact@v4
         with:
           name: droid_lkm-${{ matrix.variant }}-${{ matrix.target.kmi }}
@@ -140,15 +130,19 @@ jobs:
               f"build/dist/phDroid-{ver}-native.zip",
               f"build/dist/phDroid-{ver}-main-native.zip",
           ]
-          misc_kmis = ["android13-5.15", "android14-5.15", "android14-6.1", "android15-6.6", "android16-6.12"]
-          misc_mods = ["droid_lkm_misc.ko", "droid_lkm_xt.ko", "droid_lkm_devtmpfs.ko", "droid_lkm_userns.ko"]
+          all_kmis = [
+              "android12-5.10", "android13-5.10", "android13-5.15",
+              "android14-5.15", "android14-6.1", "android15-6.6",
+              "android16-6.12", "android17-6.18",
+          ]
+          core_mods = ["droid_lkm.ko", "droid_lkm_vendor.ko"]
           for zp in zips:
               with zipfile.ZipFile(zp) as zf:
                   names = set(zf.namelist())
-                  for kmi in misc_kmis:
+                  for kmi in all_kmis:
                       mf = json.loads(zf.read(f"bin/{kmi}/manifest.json"))
                       mfiles = {m["file"] for m in mf["modules"]}
-                      for mod in misc_mods:
+                      for mod in core_mods:
                           assert f"bin/{kmi}/{mod}" in names, f"missing {mod} in {zp} {kmi}"
                           assert mod in mfiles, f"manifest missing {mod} in {zp} {kmi}"
               print(f"VERIFIED {zp}")

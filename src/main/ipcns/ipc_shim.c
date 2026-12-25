@@ -22,8 +22,8 @@
 #define DROID_LKM_TASK_IPC_BITS 8
 
 struct droid_lkm_task_ipc {
-	struct hlist_node node;       
-	struct list_head defer_node;  
+	struct hlist_node node;
+	struct list_head defer_node;
 	struct task_struct *task;
 	void *undo_list;
 	struct list_head shm_clist;

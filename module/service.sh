@@ -27,7 +27,7 @@ detect_modules() {
     local mods=""
     local f name
 
-    for name in droid_lkm droid_lkm_vendor droid_lkm_misc droid_lkm_xt droid_lkm_devtmpfs droid_lkm_userns; do
+    for name in droid_lkm droid_lkm_vendor; do
         for f in "$MODDIR"/bin/*/"$name.ko"; do
             if [ -f "$f" ]; then
                 mods="${mods:+$mods }$name"
@@ -47,30 +47,9 @@ detect_modules() {
 
 is_optional_mod() {
     case "$1" in
-        droid_lkm_vendor|droid_lkm_misc|droid_lkm_xt|droid_lkm_devtmpfs|droid_lkm_userns) return 0 ;;
+        droid_lkm_vendor) return 0 ;;
         *) return 1 ;;
     esac
-}
-
-is_misc_mod() {
-    case "$1" in
-        droid_lkm_misc|droid_lkm_xt|droid_lkm_devtmpfs|droid_lkm_userns) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-sanitize_misc_params() {
-    local params=$1
-    local out="" tok key
-
-    for tok in $params; do
-        key=${tok%%=*}
-        case "$key" in
-            xt|devtmpfs|userns|captrace) continue ;;
-        esac
-        out="${out:+$out }$tok"
-    done
-    printf '%s\n' "$out"
 }
 
 has_modules() {
@@ -183,7 +162,6 @@ install_with_conf() {
     local m ko cfg_kmi params out rc
     local loaded=0
     local skipped=0
-    local misc_rc=0
 
     cfg_kmi=$(conf_get kmi "$cfg")
     for m in $(conf_get modules "$cfg"); do
@@ -209,25 +187,16 @@ install_with_conf() {
             return 1
         fi
         params=$(sanitize_params "$m" "$(conf_get "$m" "$cfg")")
-        [ "$m" = "droid_lkm_misc" ] && params=$(sanitize_misc_params "$params")
         out=$(insmod "$ko" $params 2>&1)
         rc=$?
         log "[$mode] insmod $m (${ko##*/bin/}) params=[$params] rc=$rc${out:+ out=$out}"
         [ -n "$out" ] && printf '%s\n' "$out"
         if [ "$rc" -ne 0 ]; then
-            if is_misc_mod "$m"; then
-                misc_rc=$rc
-                log "[$mode] $m failed (rc=$rc), skipped"
-                continue
-            fi
             return "$rc"
         fi
         loaded=$((loaded + 1))
     done
 
-    if [ "$mode" = "manual" ] && [ "$loaded" -eq 0 ] && [ "$misc_rc" -ne 0 ]; then
-        return "$misc_rc"
-    fi
     if [ "$mode" = "manual" ] && [ "$loaded" -eq 0 ] && [ "$skipped" -gt 0 ]; then
         printf 'already loaded\n'
     fi

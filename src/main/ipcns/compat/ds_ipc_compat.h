@@ -55,4 +55,4 @@ void droid_lkm_exit_shm(struct task_struct *tsk);
 
 int droid_lkm_overcommit_memory(void);
 
-#endif /* DROID_LKM_IPC_COMPAT_H */
+#endif

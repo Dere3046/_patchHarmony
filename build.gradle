@@ -15,11 +15,6 @@ def variantsDir = file('module/variants')
 def outDir = layout.projectDirectory.dir((project.findProperty('outDir') ?: 'out').toString())
 def outNativeDir = layout.projectDirectory.dir((project.findProperty('outNativeDir') ?: 'out-native').toString())
 def outBothDir = layout.projectDirectory.dir((project.findProperty('outBothDir') ?: 'out-both').toString())
-def miscConsumerKos = [
-    'droid_lkm_xt.ko': 'xt',
-    'droid_lkm_devtmpfs.ko': 'devtmpfs',
-    'droid_lkm_userns.ko': 'userns'
-]
 
 def prop = new Properties()
 file('module/module.prop').withInputStream { prop.load(it) }
@@ -128,16 +123,8 @@ def readKoMetadata = { File ko ->
     if (process.waitFor() != 0 || !magic.find()) {
         throw new GradleException("cannot read module metadata: ${ko}")
     }
-    def parms = [] as Set<String>
-    def parmMatcher = output =~ /(?m)^\s*\[\s*[0-9a-fA-F]+\]\s+parm=([A-Za-z0-9_]+):/
-    while (parmMatcher.find()) {
-        parms.add(parmMatcher.group(1))
-    }
-    [
-        entry: [file: ko.name, sha256: MessageDigest.getInstance('SHA-256').digest(ko.bytes).encodeHex().toString(),
-                build_id: id.find() ? id.group(1) : null, vermagic: magic.group(1).trim()],
-        parms: parms
-    ]
+    [file: ko.name, sha256: MessageDigest.getInstance('SHA-256').digest(ko.bytes).encodeHex().toString(),
+     build_id: id.find() ? id.group(1) : null, vermagic: magic.group(1).trim()]
 }
 
 def registerFlavorTasks = { String fl, boolean primary ->
@@ -194,15 +181,6 @@ def registerFlavorTasks = { String fl, boolean primary ->
             if (coreKo) roots.add(0, coreKo.parentFile)
             def vendorKo = roots.collect { new File(it, 'droid_lkm_vendor.ko') }.find { it.isFile() }
             if (vendorKo) from(vendorKo) { into "bin/${k}" }
-            def miscKo = roots.collect { new File(it, 'droid_lkm_misc.ko') }.find { it.isFile() }
-            if (miscKo) {
-                from(miscKo) { into "bin/${k}" }
-                // Stage feature consumers from the same build directory as droid_lkm_misc.ko.
-                miscConsumerKos.keySet().each { name ->
-                    def consumer = new File(miscKo.parentFile, name)
-                    if (consumer.isFile()) from(consumer) { into "bin/${k}" }
-                }
-            }
         }
 
         dirPermissions { unix('0755') }
@@ -223,24 +201,8 @@ def registerFlavorTasks = { String fl, boolean primary ->
             def bin = new File(stageDir.get().asFile, 'bin')
             if (bin.isDirectory()) bin.eachDir { dir ->
                 def modules = (dir.listFiles() ?: []).findAll { it.isFile() && it.name.endsWith('.ko') }.sort { it.name }
-                def inspected = modules.collectEntries { ko -> [(ko.name): readKoMetadata(ko)] }
-                def presentConsumers = miscConsumerKos.keySet().findAll { inspected.containsKey(it) }
-                if (inspected.containsKey('droid_lkm_misc.ko')) {
-                    def missingConsumers = miscConsumerKos.keySet().findAll { !inspected.containsKey(it) }
-                    if (missingConsumers) {
-                        throw new GradleException("droid_lkm_misc.ko staged without consumer(s) ${missingConsumers} in ${dir.name}")
-                    }
-                    def miscParms = inspected['droid_lkm_misc.ko'].parms as Set<String>
-                    miscConsumerKos.each { koName, feat ->
-                        if (miscParms.contains(feat)) {
-                            throw new GradleException("legacy built-in '${feat}' found in droid_lkm_misc.ko alongside ${koName} in ${dir.name}")
-                        }
-                    }
-                } else if (presentConsumers) {
-                    throw new GradleException("misc consumer(s) ${presentConsumers} staged without droid_lkm_misc.ko in ${dir.name}")
-                }
                 def manifest = [schema: 1, version: fullPropVer, flavor: fl, kmi: dir.name,
-                                modules: modules.collect { inspected[it.name].entry }]
+                                modules: modules.collect { readKoMetadata(it) }]
                 new File(dir, 'manifest.json').setText(JsonOutput.prettyPrint(JsonOutput.toJson(manifest)) + '\n', 'UTF-8')
             }
         }

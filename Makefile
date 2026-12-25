@@ -28,54 +28,6 @@ DLC_VENDOR_OBJS := src/compat/vendor/compat_main.o src/compat/vendor/ghost.o \
 	src/hook/ds_hook.o
 droid_lkm_vendor-y := $(DLC_VENDOR_OBJS) $(DEPS_OBJS_ALL)
 
-# third ko group in the same Kbuild: container scoped kernel features stock GKI
-# leaves out (devtmpfs, fake userns, xt_addrtype). it starts at 5.15: 5.10
-# predates the ns_common refcount and the owner plumbing the user namespace work
-# is built on, and 6.18 devtmpfs VFS signatures still need porting.
-#
-# droid_lkm_misc.ko is the shared service host (HooKern / Type_info / rodata /
-# status plane); optional features are built exclusively as standalone consumer
-# modules (droid_lkm_xt.ko, droid_lkm_devtmpfs.ko, droid_lkm_userns.ko) that
-# link only KallRecon and dispatch into droid_lkm_misc.ko via its service API.
-MISC_OPT := $(strip $(if $(filter 5.15 6.1 6.6 6.12,$(VENDOR_VER)),m,))
-obj-$(MISC_OPT) += droid_lkm_misc.o droid_lkm_xt.o droid_lkm_devtmpfs.o droid_lkm_userns.o
-
-droid_lkm_misc-y := src/misc/misc_main.o \
-	src/misc/misc_api.o \
-	src/misc/misc_scope.o \
-	src/misc/misc_proc.o \
-	src/compat/ds_compat.o \
-	src/compat/ds_layout_anchor.o \
-	src/hook/ds_hook.o \
-	$(DEPS_OBJS_ALL)
-
-droid_lkm_xt-y := src/misc/xt/xt_mod.o \
-	src/misc/xt/xt_reg.o \
-	src/misc/xt/xt_addrtype.o \
-	src/misc/misc_client.o \
-	$(DEPS_OBJS_KallRecon)
-
-droid_lkm_devtmpfs-y := src/misc/devtmpfs/devtmpfs_mod.o \
-	src/misc/devtmpfs/devtmpfs.o \
-	src/misc/misc_client.o \
-	$(DEPS_OBJS_KallRecon)
-
-droid_lkm_userns-y := src/misc/userns/userns_mod.o \
-	src/misc/misc_ksym.o \
-	src/misc/misc_layout.o \
-	src/misc/userns/userns_core.o \
-	src/misc/userns/userns_map.o \
-	src/misc/userns/userns_cred.o \
-	src/misc/userns/userns_nsops.o \
-	src/misc/userns/userns_owner.o \
-	src/misc/userns/userns_proc.o \
-	src/misc/userns/userns_selftest.o \
-	src/misc/userns/userns_captrace.o \
-	src/misc/userns/userns_lsm.o \
-	src/misc/userns/userns_hooks.o \
-	src/misc/misc_client.o \
-	$(DEPS_OBJS_KallRecon)
-
 # the locked unmap entry moved twice, pick the unit by what the target kernel
 # carries rather than by a version number
 MUNMAP_UNIT := $(shell if grep -qE ' [tT] do_vmi_munmap$$' $(KDIR)/System.map 2>/dev/null; then echo src/main/ipcns/munmap_vmi.o; \
@@ -150,15 +102,7 @@ ccflags-y += -I$(src)/src/main/core -I$(src)/src/main/slot -I$(src)/src/main/pid
 ccflags-y += -I$(src)/src/main/ipcns -I$(src)/src/main/ipcns/sysv
 ccflags-y += -I$(src)/src/main/ipcns/mqueue -I$(src)/src/main/ipcns/sysctl
 ccflags-y += -I$(src)/src/main/ipcns/compat
-ccflags-y += -I$(src)/src/misc -I$(src)/src/misc/xt -I$(src)/src/misc/userns
-ccflags-y += -I$(src)/src/misc/devtmpfs
 ccflags-y += $(addprefix -I$(src)/,$(DEPS_INCS_ALL))
-
-# devtmpfs is the one file that reaches into the target kernel's own tree, for
-# drivers/base/base.h. scoped to it, so the other two ko's keep resolving headers
-# the way they always have. kbuild keys a per-file flag on the path relative to
-# $(obj), not on the basename, and every source here lives in a subdirectory
-CFLAGS_src/misc/devtmpfs/devtmpfs.o += -I$(KDIR)/source
 
 # 6.18 turns on -Wmissing-prototypes, and this module both defines kernel
 # names the newer kernel stops declaring and exposes entry points through
@@ -183,9 +127,9 @@ endif
 # ccflags-y += -DHK_NO_PA
 ccflags-y += -DCONFIG_KERNSC_PATCH -DCONFIG_KERNSC_DISCOVER
 
-.PHONY: all clean module audit-ko
+.PHONY: all clean module
 all:
-	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y) $(droid_lkm_misc-y) $(droid_lkm_xt-y) $(droid_lkm_devtmpfs-y) $(droid_lkm_userns-y))))
+	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y))))
 	# 6.18 kbuild derives src from srcroot, older kernels ignore it
 	$(MAKE) -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) modules
 clean:
@@ -193,10 +137,6 @@ clean:
 
 module:
 	gradle -q packageModule
-
-# Audit exactly what this Kbuild selected, including any missing output.
-audit-ko:
-	$(MDIR)/scripts/audit-ko-relocs.sh $(addprefix $(ODIR)/,$(obj-m:.o=.ko))
 
 $(obj)/%.o: $(src)/%.c $(recordmcount_source) FORCE
 	$(call if_changed_rule,cc_o_c)

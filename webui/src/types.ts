@@ -18,8 +18,7 @@ export interface FlavorCapabilities {
 }
 
 export type ParamType = 'bool' | 'enum' | 'str' | 'num';
-export type MiscExtensionModuleName = 'droid_lkm_xt' | 'droid_lkm_devtmpfs' | 'droid_lkm_userns';
-export type ModuleName = 'droid_lkm' | 'droid_lkm_vendor' | 'droid_lkm_misc' | MiscExtensionModuleName;
+export type ModuleName = 'droid_lkm' | 'droid_lkm_vendor';
 
 export interface ParamSpec {
   key: string;
@@ -85,25 +84,6 @@ export interface RuntimeInfo {
   };
 }
 
-interface MiscRow {
-  state: string;
-  detail: string;
-}
-
-export interface MiscStatus {
-  module?: MiscRow;
-  service?: MiscRow;
-  devtmpfs?: MiscRow;
-  xt?: MiscRow;
-  userns?: MiscRow;
-  selftest?: MiscRow;
-  residency?: MiscRow;
-  skipped?: number;
-  userObjects?: { live: number; limit: number };
-  pending?: number;
-  nodes?: { current?: number; initial: number };
-}
-
 export interface FeaturesData {
   capabilities: {
     ipc_ns: FeatureCapability;
@@ -129,8 +109,6 @@ export interface StatusMeta {
   insmodMark: boolean;
   mqueueFs?: boolean;
   mqueueMounted?: boolean;
-  devtmpfsFs?: boolean;
-  devtmpfsMounted?: boolean;
   procEntries?: Record<string, boolean>;
 }
 
@@ -140,12 +118,7 @@ export interface StatusSnapshot {
   kos: string[];
   loaded: boolean;
   vendorLoaded: boolean;
-  miscLoaded: boolean;
-  xtLoaded: boolean;
-  devtmpfsLoaded: boolean;
-  usernsLoaded: boolean;
   refs?: Partial<Record<ModuleName, number>>;
-  misc: MiscStatus;
   ghostStats?: Record<string, string>;
   ddlStats?: Record<string, string>;
   savedConfigText: string;
@@ -159,9 +132,5 @@ export interface SavedConfigMap {
   modules: string[];
   droid_lkm: string;
   droid_lkm_vendor: string;
-  droid_lkm_misc: string;
-  droid_lkm_xt: string;
-  droid_lkm_devtmpfs: string;
-  droid_lkm_userns: string;
   raw: Record<string, string>;
 }

@@ -5,14 +5,10 @@
 
 import {
   extraParamError,
-  fixMiscOrder,
-  isModuleLoaded,
-  miscOrderError,
   setModule,
-  type ConfigForm,
-  type MiscOrderIssue
+  type ConfigForm
 } from '../api/config';
-import { hasKo, MISC_EXTENSION_MODULES, MODULES } from '../api/parser';
+import { hasKo, MODULES } from '../api/parser';
 import { getLangStrings, PARAMS_SCHEMA } from '../i18n';
 import type { Lang, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
 import { CloseIcon } from './Icons';
@@ -55,30 +51,14 @@ export function ParamsPage({
   const { kmi: selectedKmi, modules, extras: extraParams, values } = form;
   const formMain = values.droid_lkm;
   const available = (mod: ModuleName) => hasKo(snapshot.kos, selectedKmi, mod);
-  const showMiscExtensions = available('droid_lkm_misc') || MISC_EXTENSION_MODULES.some(available);
   const availCount = MODULES.filter(available).length;
   const availText = zh ? `${availCount} 个可用模块` : `${availCount} available`;
   const multiKmi = snapshot.kmis.length > 1;
   const hasSelection = MODULES.some((mod) => available(mod) && modules.includes(mod));
   const loadedBadge = (loaded: boolean) =>
     loaded && <span className="chip chip-info">{dict.badges.loaded}</span>;
-  const orderIssue = miscOrderError(modules);
   const extraIssue = extraParamError(extraParams);
-  const mainPinned = modules.includes('droid_lkm_userns') && !orderIssue;
-  const miscPinned = MISC_EXTENSION_MODULES.some((m) => modules.includes(m)) && !orderIssue;
-  const canSubmit = hasSelection && !orderIssue && !extraIssue;
-  const orderIssueText = (issue: Exclude<MiscOrderIssue, null>) => {
-    switch (issue) {
-      case 'missing-misc':
-        return dict.consumerNeedsMisc;
-      case 'misc-after-consumer':
-        return dict.consumerOrderWrong;
-      case 'userns-missing-main':
-        return dict.usernsNeedsMain;
-      case 'main-after-userns':
-        return dict.usernsOrderWrong;
-    }
-  };
+  const canSubmit = hasSelection && !extraIssue;
   const onSelectKmi = (kmi: string) => onChange({ ...form, kmi });
   const changeParam = (mod: ModuleName) => (key: string, val: string) => {
     const next = { ...values[mod], [key]: val };
@@ -213,64 +193,26 @@ export function ParamsPage({
           </div>
           <MduiSwitch
             checked={modules.includes('droid_lkm')}
-            disabled={busy || !available('droid_lkm') || mainPinned}
+            disabled={busy || !available('droid_lkm')}
             onChange={(on) => onChange(setModule(form, 'droid_lkm', on))}
           />
         </div>
-        {(['droid_lkm_vendor', 'droid_lkm_misc'] as const).map((mod) => {
-          const misc = mod === 'droid_lkm_misc';
-          return (
-            <div className="row" key={mod}>
-              <div className="row-info">
-                <div className="row-label">
-                  {misc ? dict.miscModLabel : dict.vendorModLabel}
-                  {loadedBadge(misc ? snapshot.miscLoaded : snapshot.vendorLoaded)}
-                </div>
-                <div className="row-desc">
-                  {!available(mod) ? dict.missingKo : misc ? dict.miscModDesc : dict.vendorModDesc}
-                </div>
-              </div>
-              <MduiSwitch
-                checked={modules.includes(mod)}
-                disabled={busy || !available(mod) || (misc && miscPinned)}
-                onChange={(on) => onChange(setModule(form, mod, on))}
-              />
+        <div className="row">
+          <div className="row-info">
+            <div className="row-label">
+              {dict.vendorModLabel}
+              {loadedBadge(snapshot.vendorLoaded)}
             </div>
-          );
-        })}
-        {showMiscExtensions &&
-          MISC_EXTENSION_MODULES.map((mod) => {
-            const label =
-              mod === 'droid_lkm_xt'
-                ? dict.xtModLabel
-                : mod === 'droid_lkm_devtmpfs'
-                  ? dict.devtmpfsModLabel
-                  : dict.usernsModLabel;
-            const desc =
-              mod === 'droid_lkm_xt'
-                ? dict.xtModDesc
-                : mod === 'droid_lkm_devtmpfs'
-                  ? dict.devtmpfsModDesc
-                  : dict.usernsModDesc;
-            const depsAvailable =
-              available('droid_lkm_misc') && (mod !== 'droid_lkm_userns' || available('droid_lkm'));
-            return (
-              <div className="row" key={mod}>
-                <div className="row-info">
-                  <div className="row-label">
-                    {label}
-                    {loadedBadge(isModuleLoaded(snapshot, mod))}
-                  </div>
-                  <div className="row-desc">{!available(mod) ? dict.missingKo : desc}</div>
-                </div>
-                <MduiSwitch
-                  checked={modules.includes(mod)}
-                  disabled={busy || !available(mod) || !depsAvailable}
-                  onChange={(on) => onChange(setModule(form, mod, on))}
-                />
-              </div>
-            );
-          })}
+            <div className="row-desc">
+              {!available('droid_lkm_vendor') ? dict.missingKo : dict.vendorModDesc}
+            </div>
+          </div>
+          <MduiSwitch
+            checked={modules.includes('droid_lkm_vendor')}
+            disabled={busy || !available('droid_lkm_vendor')}
+            onChange={(on) => onChange(setModule(form, 'droid_lkm_vendor', on))}
+          />
+        </div>
       </div>
 
       <div className="card">
@@ -286,24 +228,6 @@ export function ParamsPage({
             <span>{dict.vendorParamsTitle}</span>
           </div>
           {renderGroup(PARAMS_SCHEMA.vendor, values.droid_lkm_vendor, {}, changeParam('droid_lkm_vendor'))}
-        </div>
-      )}
-
-      {available('droid_lkm_misc') && (
-        <div className="card">
-          <div className="card-title">
-            <span>{dict.miscParamsTitle}</span>
-          </div>
-          {renderGroup(PARAMS_SCHEMA.misc, values.droid_lkm_misc, {}, changeParam('droid_lkm_misc'))}
-        </div>
-      )}
-
-      {available('droid_lkm_userns') && (
-        <div className="card">
-          <div className="card-title">
-            <span>{dict.usernsParamsTitle}</span>
-          </div>
-          {renderGroup(PARAMS_SCHEMA.userns, values.droid_lkm_userns, {}, changeParam('droid_lkm_userns'))}
         </div>
       )}
 
@@ -370,20 +294,6 @@ export function ParamsPage({
 
         <div className="preview-box">{previewText}</div>
         {!hasSelection && <div className="row-desc">{dict.emptyMods}</div>}
-        {orderIssue && (
-          <div className="row" style={{ flexWrap: 'wrap', gap: '8px' }}>
-            <div className="row-info">
-              <div className="row-desc">{orderIssueText(orderIssue)}</div>
-            </div>
-            <mdui-button
-              variant="tonal"
-              disabled={busy}
-              onClick={() => onChange(fixMiscOrder(form))}
-            >
-              {dict.fixOrderBtn}
-            </mdui-button>
-          </div>
-        )}
         {extraIssue && (
           <div className="row-desc">
             {extraIssue === 'whitespace' ? dict.extraBadChars : dict.extraDupKey}

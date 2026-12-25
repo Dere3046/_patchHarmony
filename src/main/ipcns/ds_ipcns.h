@@ -107,4 +107,4 @@ static inline void droid_lkm_ipcns_set_mq_mnt(struct ipc_namespace *ns,
 	droid_lkm_ns_ptr(ns, DROID_LKM_F_IPC_NS_MQ_MNT, struct vfsmount) = mnt;
 }
 
-#endif /* DROID_LKM_IPCNS_H */
+#endif

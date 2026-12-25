@@ -129,4 +129,4 @@ bool droid_lkm_layout_ok(enum droid_lkm_field_id id);
 // NULL when the field is refused
 void *droid_lkm_layout_ptr(void *base, enum droid_lkm_field_id id);
 
-#endif /* DROID_LKM_DS_TI_H */
+#endif

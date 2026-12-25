@@ -19,29 +19,18 @@
 | **6.12** | Android 16 | `android16-6.12` |
 | **6.18** | Android 17 | `android17-6.18` |
 
-5.15 至 6.12 额外构建可选扩展模块组：由 `droid_lkm_misc.ko` 作为共享宿主提供
-`khook`、`ti` 与状态面服务，按需加载独立的 `droid_lkm_xt.ko`（`xt_addrtype`）、
-`droid_lkm_devtmpfs.ko`（`devtmpfs`）和 `droid_lkm_userns.ko`（面向部分沙盒场景的
-模拟用户命名空间，**不支持 Rootless 容器**）。
-
 在 `CONFIG_PID_NS=n` 的内核上，内核仍可能持有未计数的引用，因此 `main` 后端将已发布的
 PID 命名空间保留到重启。每次启动全局累计上限为 4096 个，达到上限后新建返回 `ENOSPC`。
 长期运行时可查看 `/proc/droid_lkm/features` 中的 `pidns objects`。
 
 ## 配置与只读诊断
 
-WebUI 按所选 KMI 展示可用模块。开关控制下次加载，已加载标记和功能状态来自运行中的内核。
-`droid_lkm_misc` 作为宿主支撑 `droid_lkm_xt`、`droid_lkm_devtmpfs` 与
-`droid_lkm_userns`（仅 `droid_lkm_userns` 额外依赖主模块）。当前 KMI 缺少可选模块时
-跳过加载，保留配置。刷新状态不会初始化或覆盖配置文件。
+WebUI 按所选 KMI 展示可用模块。开关控制下次加载，已加载标记和功能状态来自运行中的内核。刷新状态不会初始化或覆盖配置文件。
 
 - `/proc/droid_lkm/features`：PID 保留量、IPC 跟踪量和待回收量与就绪状态分开显示。
   `resources` 中的 `proc_pin` 和 `keepalive` 是两种不同的引用；`unshare_inflight`
   只覆盖受计数的 unshare 槽路径，`task_ipc_pending` 包括正在清理的任务 IPC。
-- `features` 的 `user_ns` 只报告**内核原生支持**。`absent` 与 misc 的 `userns ready`
-  可以同时出现；检测到原生支持时，misc 不接管。旧模块没有这一行时，探测结果未知。
-- `/proc/droid_lkm_misc/status`：`userns objects`、`userns cleanup`（RCU 和后续工作）
-  和常驻原因分别报告。自检出现 `skipped` 表示未完整验证。devtmpfs 节点数区分当前值和初始值。
+- `features` 的 `user_ns` 只报告**内核原生支持**。旧模块没有这一行时，探测结果未知。
 - `/sys/module/droid_lkm_vendor/parameters/{ghost_stats,ddl_stats}`：只读状态、实际路由
   与慢分支累计次数（找回、占位、越界跳过）。DDL 缺少厂商符号时为 `absent`。
 

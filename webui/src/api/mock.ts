@@ -13,21 +13,7 @@ import type {
   StatusSnapshot
 } from '../types';
 import { getCompiledFlavor } from '../variants/flavor.ts';
-import { hasKo, parseMiscStatus, parseSavedConfig, selectKmi } from './parser.ts';
-
-function mockMisc(exts: { xt: boolean; devtmpfs: boolean; userns: boolean }) {
-  return parseMiscStatus([
-    'module ready droid_lkm_misc abi 1',
-    'service ready khook + ti host (standalone consumers)',
-    ...(exts.xt ? ['xt ready xt_register_matches available'] : []),
-    ...(exts.devtmpfs ? ['devtmpfs ready 656 nodes, fs registered, initial=655'] : []),
-    ...(exts.userns
-      ? ['userns ready unshare clone', 'userns residency resident rmmod -EBUSY: ns inodes are not revocable',
-        'userns objects ready 0 live of 1024', 'userns cleanup ready pending=0',
-        'userns selftest ready 1 skipped (no init caps in a kthread)']
-      : [])
-  ]);
-}
+import { hasKo, parseSavedConfig, selectKmi } from './parser.ts';
 
 function kvToObj(str: string, base: Record<string, string>): Record<string, string> {
   const out = { ...base };
@@ -117,38 +103,23 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
         insmodMark: false,
         mqueueFs: true,
         mqueueMounted: false,
-        devtmpfsFs: true,
-        devtmpfsMounted: false,
         procEntries: { pid: true, pid_for_children: true, ipc: true, user: true, uid_map: true, gid_map: true, setgroups: true }
       },
       kmis: ['android16-6.12'],
       kos: [
         'droid_lkm.ko',
-        'droid_lkm_vendor.ko',
-        'droid_lkm_misc.ko',
-        'droid_lkm_xt.ko',
-        'droid_lkm_devtmpfs.ko',
-        'droid_lkm_userns.ko'
+        'droid_lkm_vendor.ko'
       ],
       loaded: true,
       vendorLoaded: true,
-      miscLoaded: true,
-      xtLoaded: true,
-      devtmpfsLoaded: true,
-      usernsLoaded: true,
       refs: {
         droid_lkm: 2,
-        droid_lkm_vendor: 0,
-        droid_lkm_misc: 3,
-        droid_lkm_xt: 0,
-        droid_lkm_devtmpfs: 1,
-        droid_lkm_userns: 1
+        droid_lkm_vendor: 0
       },
-      misc: mockMisc({ xt: true, devtmpfs: true, userns: true }),
       ghostStats: { state: 'active', route: 'text', recovered: '2', sentinel: '5' },
       ddlStats: { state: 'absent', route: 'none', bounds_skips: '0' },
       savedConfigText:
-        'modules=droid_lkm droid_lkm_vendor droid_lkm_misc droid_lkm_xt droid_lkm_devtmpfs droid_lkm_userns',
+        'modules=droid_lkm droid_lkm_vendor',
       activeMainParams: { route: '0', gate: '0', mqueue: '1', nspid: '1', pid_impl: baseImpl },
       activeVendorParams: { ghost: '1', ghost_match: 'oplus_' },
       features: fullFeatures
@@ -171,11 +142,6 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko'],
       loaded: true,
       vendorLoaded: true,
-      miscLoaded: false,
-      xtLoaded: false,
-      devtmpfsLoaded: false,
-      usernsLoaded: false,
-      misc: {},
       savedConfigText:
         'modules=droid_lkm droid_lkm_vendor\ndroid_lkm=route=2 gate=1 nspid_append=1 degrade=1 verbose=1',
       activeMainParams: {
@@ -240,11 +206,6 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       kos: ['droid_lkm.ko'],
       loaded: true,
       vendorLoaded: false,
-      miscLoaded: false,
-      xtLoaded: false,
-      devtmpfsLoaded: false,
-      usernsLoaded: false,
-      misc: {},
       savedConfigText: 'modules=droid_lkm\ndroid_lkm=degrade=1',
       activeMainParams: { degrade: '1', pid_impl: baseImpl },
       activeVendorParams: {},
@@ -292,15 +253,9 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       },
       kmis: ['android12-5.10', 'android13-5.10', 'android15-6.6'],
       kos: ['android12-5.10/droid_lkm.ko', 'android13-5.10/droid_lkm.ko',
-        'android15-6.6/droid_lkm.ko', 'android15-6.6/droid_lkm_vendor.ko', 'android15-6.6/droid_lkm_misc.ko',
-        'android15-6.6/droid_lkm_xt.ko', 'android15-6.6/droid_lkm_devtmpfs.ko', 'android15-6.6/droid_lkm_userns.ko'],
+        'android15-6.6/droid_lkm.ko', 'android15-6.6/droid_lkm_vendor.ko'],
       loaded: false,
       vendorLoaded: false,
-      miscLoaded: false,
-      xtLoaded: false,
-      devtmpfsLoaded: false,
-      usernsLoaded: false,
-      misc: {},
       savedConfigText: 'modules=droid_lkm',
       activeMainParams: {},
       activeVendorParams: {},
@@ -323,19 +278,10 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       kmis: ['android16-6.12'],
       kos: [
         'droid_lkm.ko',
-        'droid_lkm_vendor.ko',
-        'droid_lkm_misc.ko',
-        'droid_lkm_xt.ko',
-        'droid_lkm_devtmpfs.ko',
-        'droid_lkm_userns.ko'
+        'droid_lkm_vendor.ko'
       ],
       loaded: false,
       vendorLoaded: false,
-      miscLoaded: false,
-      xtLoaded: false,
-      devtmpfsLoaded: false,
-      usernsLoaded: false,
-      misc: {},
       savedConfigText: 'modules=droid_lkm droid_lkm_vendor',
       activeMainParams: {},
       activeVendorParams: {},
@@ -358,11 +304,6 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
     kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko'],
     loaded: false,
     vendorLoaded: false,
-    miscLoaded: false,
-    xtLoaded: false,
-    devtmpfsLoaded: false,
-    usernsLoaded: false,
-    misc: {},
     savedConfigText: 'modules=droid_lkm droid_lkm_vendor',
     activeMainParams: {},
     activeVendorParams: {},
@@ -463,14 +404,11 @@ class MockBackend {
     const activeImpl: 'main' | 'native' = parsedMain.pid_impl === 'native' ? 'native' : 'main';
 
     const mainIdx = conf.modules.indexOf('droid_lkm');
-    const miscIdx = conf.modules.indexOf('droid_lkm_misc');
     const wasLoaded = snap.loaded;
     const wasVendor = snap.vendorLoaded;
-    const wasMisc = snap.miscLoaded;
     const kmi = selectKmi(snap.kmis, conf.kmi, snap.meta.kmi);
     const wantMain = mainIdx >= 0 && hasKo(snap.kos, kmi, 'droid_lkm');
     const wantVendor = conf.modules.includes('droid_lkm_vendor') && hasKo(snap.kos, kmi, 'droid_lkm_vendor');
-    const wantMisc = miscIdx >= 0 && hasKo(snap.kos, kmi, 'droid_lkm_misc');
 
     if (!wasLoaded && wantMain) {
       snap.loaded = true;
@@ -488,40 +426,6 @@ class MockBackend {
       this.moduleLogs.push(
         `11-21 00:49:20 [manual] insmod droid_lkm_vendor params=[${conf.droid_lkm_vendor}] rc=0`
       );
-    }
-    if (!wasMisc && wantMisc) {
-      snap.miscLoaded = true;
-      snap.misc = mockMisc({
-        xt: snap.xtLoaded,
-        devtmpfs: snap.devtmpfsLoaded,
-        userns: snap.usernsLoaded
-      });
-      this.moduleLogs.push(
-        `11-21 00:49:20 [manual] insmod droid_lkm_misc params=[${conf.droid_lkm_misc}] rc=0`
-      );
-    }
-    if (snap.miscLoaded) {
-      const wantXt = conf.modules.includes('droid_lkm_xt') && hasKo(snap.kos, kmi, 'droid_lkm_xt');
-      const wantDevtmpfs = conf.modules.includes('droid_lkm_devtmpfs') && hasKo(snap.kos, kmi, 'droid_lkm_devtmpfs');
-      const wantUserns = snap.loaded && conf.modules.includes('droid_lkm_userns') && hasKo(snap.kos, kmi, 'droid_lkm_userns');
-      if (!snap.xtLoaded && wantXt) {
-        snap.xtLoaded = true;
-        this.moduleLogs.push(`11-21 00:49:20 [manual] insmod droid_lkm_xt params=[${conf.droid_lkm_xt}] rc=0`);
-      }
-      if (!snap.devtmpfsLoaded && wantDevtmpfs) {
-        snap.devtmpfsLoaded = true;
-        this.moduleLogs.push(`11-21 00:49:20 [manual] insmod droid_lkm_devtmpfs params=[${conf.droid_lkm_devtmpfs}] rc=0`);
-      }
-      if (!snap.usernsLoaded && wantUserns) {
-        snap.usernsLoaded = true;
-        this.moduleLogs.push(`11-21 00:49:20 [manual] insmod droid_lkm_userns params=[${conf.droid_lkm_userns}] rc=0`);
-      }
-      snap.misc = mockMisc({
-        xt: snap.xtLoaded,
-        devtmpfs: snap.devtmpfsLoaded,
-        userns: snap.usernsLoaded
-      });
-      snap.meta.devtmpfsFs = snap.misc.devtmpfs?.state === 'ready';
     }
   }
 

@@ -7,8 +7,6 @@ import type {
   FeaturesData,
   HookEntry,
   LayoutEntry,
-  MiscExtensionModuleName,
-  MiscStatus,
   ModuleName,
   PidBackendMask,
   RuntimeInfo,
@@ -52,25 +50,13 @@ export function parseSavedConfig(text: string): SavedConfigMap {
     modules: (raw.modules || '').split(/\s+/).filter(Boolean),
     droid_lkm: raw.droid_lkm || '',
     droid_lkm_vendor: raw.droid_lkm_vendor || '',
-    droid_lkm_misc: raw.droid_lkm_misc || '',
-    droid_lkm_xt: raw.droid_lkm_xt || '',
-    droid_lkm_devtmpfs: raw.droid_lkm_devtmpfs || '',
-    droid_lkm_userns: raw.droid_lkm_userns || '',
     raw
   };
 }
 
-export const MISC_EXTENSION_MODULES: MiscExtensionModuleName[] = [
-  'droid_lkm_xt',
-  'droid_lkm_devtmpfs',
-  'droid_lkm_userns'
-];
-
 export const MODULES: ModuleName[] = [
   'droid_lkm',
-  'droid_lkm_vendor',
-  'droid_lkm_misc',
-  ...MISC_EXTENSION_MODULES
+  'droid_lkm_vendor'
 ];
 
 export function hasKo(kos: string[], kmi: string, mod: ModuleName): boolean {
@@ -277,55 +263,6 @@ export function parseFeaturesText(text: string): FeaturesData | null {
   return { capabilities, layoutTrusted, layout, hooks, runtime };
 }
 
-export function parseMiscStatus(lines: string[]): MiscStatus {
-  const out: MiscStatus = {};
-  for (const line of lines) {
-    // Names can contain spaces; "userns mount owner" isn't a userns state.
-    const match = line.trim().match(
-      /^(module|service|xt|devtmpfs|userns(?: objects| cleanup| selftest| residency)?)\s+(ready|off|unsupported|released|resident|releasable|failed|skipped|degraded|pinned)(?:\s+(.*))?$/
-    );
-    if (!match) continue;
-    const [, name, state, detail = ''] = match;
-    const row = { state, detail };
-    switch (name) {
-      case 'devtmpfs': {
-        out.devtmpfs = row;
-        const nodes = detail.match(/^(\d+) nodes, fs registered(?:, initial=(\d+))?$/);
-        if (nodes) out.nodes = nodes[2] === undefined
-          ? { initial: Number(nodes[1]) }
-          : { current: Number(nodes[1]), initial: Number(nodes[2]) };
-        break;
-      }
-      case 'module':
-      case 'service':
-      case 'xt':
-      case 'userns':
-        out[name] = row;
-        break;
-      case 'userns residency':
-        out.residency = row;
-        break;
-      case 'userns selftest': {
-        out.selftest = row;
-        const skipped = detail.match(/(\d+) skipped\b/);
-        if (skipped) out.skipped = Number(skipped[1]);
-        break;
-      }
-      case 'userns objects': {
-        const stats = detail.match(/^(\d+) live of (\d+)$/);
-        if (stats) out.userObjects = { live: Number(stats[1]), limit: Number(stats[2]) };
-        break;
-      }
-      case 'userns cleanup': {
-        const stats = detail.match(/^pending=(\d+)$/);
-        if (stats) out.pending = Number(stats[1]);
-        break;
-      }
-    }
-  }
-  return out;
-}
-
 function optionalFlag(value?: string): boolean | undefined {
   return value === '1' ? true : value === '0' ? false : undefined;
 }
@@ -369,10 +306,6 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
   }
   const loaded = modLines.some((l) => /^droid_lkm\s/.test(l));
   const vendorLoaded = modLines.some((l) => /^droid_lkm_vendor\s/.test(l));
-  const miscLoaded = modLines.some((l) => /^droid_lkm_misc\s/.test(l));
-  const xtLoaded = modLines.some((l) => /^droid_lkm_xt\s/.test(l));
-  const devtmpfsLoaded = modLines.some((l) => /^droid_lkm_devtmpfs\s/.test(l));
-  const usernsLoaded = modLines.some((l) => /^droid_lkm_userns\s/.test(l));
   const activeVendorParams = parseSysParams((sections.params_droid_lkm_vendor || []).join('\n'));
   let configText = (sections.config || []).join('\n').replace(/\n$/, '');
   const saved = parseSavedConfig(configText);
@@ -410,20 +343,13 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
       insmodMark: metaKv.insmod_mark === '1',
       mqueueFs: optionalFlag(metaKv.mqueue_fs),
       mqueueMounted: optionalFlag(metaKv.mqueue_mounted),
-      devtmpfsFs: optionalFlag(metaKv.devtmpfs_fs),
-      devtmpfsMounted: optionalFlag(metaKv.devtmpfs_mounted),
       procEntries
     },
     kmis: kmis.length ? kmis : metaKv.kmi ? [metaKv.kmi] : [],
     kos,
     loaded,
     vendorLoaded,
-    miscLoaded,
-    xtLoaded,
-    devtmpfsLoaded,
-    usernsLoaded,
     refs,
-    misc: parseMiscStatus(sections.misc || []),
     ghostStats: vendorStats(activeVendorParams.ghost_stats),
     ddlStats: vendorStats(activeVendorParams.ddl_stats),
     savedConfigText: configText,

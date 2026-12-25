@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 dere3046
+ */
+
 import { PARAMS_SCHEMA } from '../i18n.ts';
 import type { ExtraParam, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
 import { effectiveMainDefaults, harmonizeMainParams } from '../variants/flavor.ts';
 import {
   hasKo,
-  MISC_EXTENSION_MODULES,
   MODULES,
   parseSavedConfig,
   selectKmi
@@ -18,53 +21,12 @@ export interface ConfigForm {
   cleared?: ModuleName[];
 }
 
-export type MiscOrderIssue =
-  | 'missing-misc'
-  | 'misc-after-consumer'
-  | 'userns-missing-main'
-  | 'main-after-userns'
-  | null;
-
-function firstConsumerIdx(modules: string[]): number {
-  let min = -1;
-  for (const mod of MISC_EXTENSION_MODULES) {
-    const idx = modules.indexOf(mod);
-    if (idx >= 0 && (min < 0 || idx < min)) min = idx;
-  }
-  return min;
-}
-
-export function miscOrderError(modules: string[]): MiscOrderIssue {
-  const mainIdx = modules.indexOf('droid_lkm');
-  const miscIdx = modules.indexOf('droid_lkm_misc');
-  const consumerIdx = firstConsumerIdx(modules);
-  const usernsIdx = modules.indexOf('droid_lkm_userns');
-
-  if (consumerIdx >= 0) {
-    if (miscIdx < 0) return 'missing-misc';
-    if (miscIdx > consumerIdx) return 'misc-after-consumer';
-  }
-  if (usernsIdx >= 0) {
-    if (mainIdx < 0) return 'userns-missing-main';
-    if (mainIdx > usernsIdx) return 'main-after-userns';
-  }
-  return null;
-}
-
 export function isModuleLoaded(snap: StatusSnapshot, mod: ModuleName): boolean {
   switch (mod) {
     case 'droid_lkm':
       return snap.loaded;
     case 'droid_lkm_vendor':
       return snap.vendorLoaded;
-    case 'droid_lkm_misc':
-      return snap.miscLoaded;
-    case 'droid_lkm_xt':
-      return snap.xtLoaded;
-    case 'droid_lkm_devtmpfs':
-      return snap.devtmpfsLoaded;
-    case 'droid_lkm_userns':
-      return snap.usernsLoaded;
   }
 }
 
@@ -86,43 +48,9 @@ export function unloadedSelectedModules(
   return pending;
 }
 
-export function fixMiscOrder(form: ConfigForm): ConfigForm {
-  if (!miscOrderError(form.modules)) return form;
-  let modules = [...form.modules];
-
-  const cIdx = firstConsumerIdx(modules);
-  if (cIdx >= 0) {
-    const miscIdx = modules.indexOf('droid_lkm_misc');
-    if (miscIdx < 0 || miscIdx > cIdx) {
-      modules = modules.filter((m) => m !== 'droid_lkm_misc');
-      modules.splice(firstConsumerIdx(modules), 0, 'droid_lkm_misc');
-    }
-  }
-
-  const usernsIdx = modules.indexOf('droid_lkm_userns');
-  if (usernsIdx >= 0) {
-    const miscIdx = modules.indexOf('droid_lkm_misc');
-    const anchor = miscIdx >= 0 && miscIdx < usernsIdx ? miscIdx : usernsIdx;
-    const mainIdx = modules.indexOf('droid_lkm');
-    if (mainIdx < 0 || mainIdx > anchor) {
-      modules = modules.filter((m) => m !== 'droid_lkm');
-      const mIdx = modules.indexOf('droid_lkm_misc');
-      const uIdx = modules.indexOf('droid_lkm_userns');
-      const target = mIdx >= 0 && mIdx < uIdx ? mIdx : uIdx;
-      modules.splice(target, 0, 'droid_lkm');
-    }
-  }
-
-  return { ...form, modules };
-}
-
 const MODULE_SPECS: Record<ModuleName, ParamSpec[]> = {
   droid_lkm: [...PARAMS_SCHEMA.common, ...PARAMS_SCHEMA.diag],
-  droid_lkm_vendor: PARAMS_SCHEMA.vendor,
-  droid_lkm_misc: PARAMS_SCHEMA.misc,
-  droid_lkm_xt: [],
-  droid_lkm_devtmpfs: [],
-  droid_lkm_userns: PARAMS_SCHEMA.userns
+  droid_lkm_vendor: PARAMS_SCHEMA.vendor
 };
 
 export function extraParamError(extras: ExtraParam[]): 'whitespace' | 'duplicate-known' | null {
@@ -161,11 +89,7 @@ function defaults(schema: ParamSpec[]) {
 function defaultValues(backends: PidBackendMask): Record<ModuleName, Record<string, string>> {
   return {
     droid_lkm: effectiveMainDefaults(backends),
-    droid_lkm_vendor: defaults(PARAMS_SCHEMA.vendor),
-    droid_lkm_misc: defaults(PARAMS_SCHEMA.misc),
-    droid_lkm_xt: {},
-    droid_lkm_devtmpfs: {},
-    droid_lkm_userns: defaults(PARAMS_SCHEMA.userns)
+    droid_lkm_vendor: defaults(PARAMS_SCHEMA.vendor)
   };
 }
 
@@ -189,18 +113,8 @@ export function setModule(form: ConfigForm, mod: ModuleName, on: boolean): Confi
   if (on === form.modules.includes(mod)) return form;
   const modules = form.modules.filter((m) => m !== mod);
   if (on) {
-    if (mod === 'droid_lkm') {
-      modules.unshift(mod);
-    } else if (mod === 'droid_lkm_xt' || mod === 'droid_lkm_devtmpfs') {
-      if (!modules.includes('droid_lkm_misc')) modules.push('droid_lkm_misc');
-      modules.push(mod);
-    } else if (mod === 'droid_lkm_userns') {
-      if (!modules.includes('droid_lkm')) modules.unshift('droid_lkm');
-      if (!modules.includes('droid_lkm_misc')) modules.push('droid_lkm_misc');
-      modules.push(mod);
-    } else {
-      modules.push(mod);
-    }
+    if (mod === 'droid_lkm') modules.unshift(mod);
+    else modules.push(mod);
   }
   return { ...form, modules };
 }

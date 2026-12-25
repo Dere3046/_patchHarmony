@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 dere3046
+ */
+
 #ifndef DS_USERNS_H
 #define DS_USERNS_H
 
@@ -6,7 +10,6 @@
 #include "ds_compat.h"
 
 /*
- * Main and misc must agree before either publishes namespace operations.
  * These names belong to kernel/user_namespace.c. Prefer address-taken text
  * callbacks: LTO may inline helpers and kallsyms may omit data symbols.
  * Do not use create_user_ns: !CONFIG_USER_NS also defines an inline stub.

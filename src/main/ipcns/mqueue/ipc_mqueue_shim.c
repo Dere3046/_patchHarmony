@@ -552,7 +552,7 @@ void droid_lkm_mq_put_mnt(struct ipc_namespace *ns)
 
 static int droid_lkm_mq_d_delete(const struct dentry *dentry)
 {
-	return 1;	
+	return 1;
 }
 
 static const struct dentry_operations droid_lkm_mq_dops = {

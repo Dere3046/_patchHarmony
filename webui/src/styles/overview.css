@@ -148,12 +148,6 @@
   gap: 6px;
 }
 
-.diagnostics .row-desc {
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-
 .metric-k {
   color: rgb(var(--mdui-color-on-surface-variant));
 }

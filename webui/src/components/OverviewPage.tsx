@@ -3,21 +3,14 @@
  * Copyright (C) 2026 dere3046
  */
 
-import { isModuleLoaded, miscOrderError, type MiscOrderIssue } from '../api/config';
-import {
-  hasKo,
-  MISC_EXTENSION_MODULES,
-  MODULES,
-  parseSavedConfig,
-  selectKmi
-} from '../api/parser';
+import { isModuleLoaded } from '../api/config';
+import { MODULES, parseSavedConfig } from '../api/parser';
 import { getLangStrings, isLayoutOkState } from '../i18n';
 import type { Lang, StatusSnapshot } from '../types';
 import { HoldButton } from './HoldButton';
 import { KmiSelect } from './KmiSelect';
 import { MduiSwitch } from './MduiControls';
 import { SpringCard } from './SpringCard';
-import { RuntimeDiagnostics } from './RuntimeDiagnostics';
 
 interface OverviewPageProps {
   lang: Lang;
@@ -109,33 +102,9 @@ export function OverviewPage({
   if (snapshot.vendorLoaded) {
     loadedMods.push({ mod: 'droid_lkm_vendor' });
   }
-  if (snapshot.miscLoaded) {
-    loadedMods.push({ mod: 'droid_lkm_misc' });
-  }
-  for (const mod of MISC_EXTENSION_MODULES) {
-    if (isModuleLoaded(snapshot, mod)) {
-      loadedMods.push({ mod });
-    }
-  }
 
   const parsedSaved = parseSavedConfig(snapshot.savedConfigText);
-  const activeKmi = selectKmi(snapshot.kmis, parsedSaved.kmi, snapshot.meta.kmi);
-  const savedOrderIssue = miscOrderError(parsedSaved.modules);
-  const savedOrderIssueText = (issue: Exclude<MiscOrderIssue, null>) => {
-    switch (issue) {
-      case 'missing-misc':
-        return dict.consumerNeedsMisc;
-      case 'misc-after-consumer':
-        return dict.consumerOrderWrong;
-      case 'userns-missing-main':
-        return dict.usernsNeedsMain;
-      case 'main-after-userns':
-        return dict.usernsOrderWrong;
-    }
-  };
   const anyModLoaded = MODULES.some((m) => isModuleLoaded(snapshot, m));
-  const miscFeatState = (row?: { state: string }, loaded?: boolean) =>
-    row?.state ?? (loaded ? 'loaded' : 'off');
   const displayKmi = snapshot.meta.kmi || parsedSaved.kmi || snapshot.kmis[0] || 'unknown';
   const savedPills: { mod: string; val: string }[] = [];
   parsedSaved.modules.forEach((m) => {
@@ -307,29 +276,7 @@ export function OverviewPage({
           badge: snapshot.vendorLoaded
             ? { text: dict.badges.loaded, cls: 'chip-ok' }
             : { text: dict.badges.unloaded, cls: 'chip-muted' }
-        },
-        ...(hasKo(snapshot.kos, activeKmi, 'droid_lkm_misc') ||
-          snapshot.miscLoaded ||
-          MISC_EXTENSION_MODULES.some((m) => isModuleLoaded(snapshot, m))
-          ? [
-              {
-                title: dict.subsystems.misc,
-                sub: snapshot.miscLoaded
-                  ? `xt=${miscFeatState(snapshot.misc.xt, snapshot.xtLoaded)} · devtmpfs=${miscFeatState(snapshot.misc.devtmpfs, snapshot.devtmpfsLoaded)} · userns=${miscFeatState(snapshot.misc.userns, snapshot.usernsLoaded)}`
-                  : parsedSaved.modules.includes('droid_lkm_misc') ||
-                      MISC_EXTENSION_MODULES.some((m) => parsedSaved.modules.includes(m))
-                    ? zh
-                      ? '配置已启用，尚未加载'
-                      : 'enabled in config, not loaded'
-                    : zh
-                      ? '未加载'
-                      : 'not loaded',
-                badge: snapshot.miscLoaded
-                  ? { text: dict.badges.loaded, cls: 'chip-ok' }
-                  : { text: dict.badges.unloaded, cls: 'chip-muted' }
-              }
-            ]
-          : [])
+        }
       ]
     : [];
 
@@ -435,13 +382,11 @@ export function OverviewPage({
                 ? dict.manualDescBlocked
                 : !kmiConfirmed
                   ? dict.manualDescNeedKmi
-                  : savedOrderIssue
-                    ? savedOrderIssueText(savedOrderIssue)
-                    : snapshot.loaded && pendingLoadMods.length > 0
-                      ? `${dict.manualDescPending}${pendingLoadMods.join(' ')}`
-                      : snapshot.loaded
-                        ? dict.manualDescLoaded
-                        : dict.manualDescUnloaded}
+                  : snapshot.loaded && pendingLoadMods.length > 0
+                    ? `${dict.manualDescPending}${pendingLoadMods.join(' ')}`
+                    : snapshot.loaded
+                      ? dict.manualDescLoaded
+                      : dict.manualDescUnloaded}
             </div>
           </div>
           <HoldButton
@@ -452,7 +397,6 @@ export function OverviewPage({
             disabled={
               snapshot.meta.blocked ||
               !kmiConfirmed ||
-              !!savedOrderIssue ||
               pendingLoadMods.length === 0
             }
             busy={busy}
@@ -572,8 +516,6 @@ export function OverviewPage({
           </>
         )}
       </div>
-
-      <RuntimeDiagnostics lang={lang} snapshot={snapshot} />
 
       <details className="fold">
         <summary>

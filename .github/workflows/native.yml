@@ -10,7 +10,6 @@ on:
       - 'deps.lst'
       - '.sdk-version'
       - 'scripts/fetch-deps.sh'
-      - 'scripts/audit-ko-relocs.sh'
       - '.github/workflows/native.yml'
 
 jobs:
@@ -58,9 +57,6 @@ jobs:
             echo "build log is not clean"
             exit 1
           fi
-
-      - name: Relocation audit
-        run: make VER=${{ matrix.kmi }} audit-ko
 
       - uses: actions/upload-artifact@v4
         with:

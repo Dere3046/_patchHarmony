@@ -9,8 +9,6 @@ on:
       - 'deps.lst'
       - '.sdk-version'
       - 'scripts/fetch-deps.sh'
-      - 'scripts/audit-ko-relocs.sh'
-      - 'scripts/test-audit-ko-relocs.sh'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -49,13 +47,6 @@ jobs:
             echo "build log is not clean"
             exit 1
           fi
-
-      - name: Test relocation parser
-        if: matrix.target.kmi == 'android15-6.6'
-        run: scripts/test-audit-ko-relocs.sh
-
-      - name: Relocation audit
-        run: make VER=${{ matrix.target.kmi }} audit-ko
 
       - name: Report module sizes
         run: ls -lh out/${{ matrix.target.kmi }}/droid_lkm*.ko

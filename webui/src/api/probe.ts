@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Only public capability bits. No module service, mount, unshare, or file writes.
+/*
+ * Copyright (C) 2026 dere3046
+ */
+
 export const CAPABILITY_PROBE = [
   'probe() { grep -qE "$2" "$3" 2>/dev/null; case $? in 0) echo "$1=1";; 1) echo "$1=0";; esac; }',
-  'for fs in mqueue devtmpfs; do',
+  'for fs in mqueue; do',
   '  probe "${fs}_fs" "(^|[[:space:]])$fs$" /proc/filesystems',
   '  probe "${fs}_mounted" "^[^ ]+ [^ ]+ $fs " /proc/self/mounts',
   'done',
