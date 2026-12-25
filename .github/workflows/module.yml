@@ -49,6 +49,22 @@ jobs:
             exit 1
           fi
 
+      - name: Save unstripped debug symbols
+        run: |
+          mkdir -p out-debug
+          tar -czf "out-debug/droid_lkm-${{ matrix.variant }}-${{ matrix.target.kmi }}-debug.tar.gz" \
+            -C "out/${{ matrix.target.kmi }}" $(cd "out/${{ matrix.target.kmi }}" && ls droid_lkm*.ko)
+
+      - name: Strip debug sections
+        run: |
+          extra=""
+          if [ "${{ matrix.variant }}" = "native" ]; then
+            extra="DROID_LKM_NATIVE_PID=1"
+          elif [ "${{ matrix.variant }}" = "both" ]; then
+            extra="DROID_LKM_PID_BOTH=1"
+          fi
+          make VER=${{ matrix.target.kmi }} $extra strip-ko
+
       - name: Relocation audit
         run: |
           extra=""
@@ -63,6 +79,12 @@ jobs:
         with:
           name: droid_lkm-${{ matrix.variant }}-${{ matrix.target.kmi }}
           path: out/${{ matrix.target.kmi }}/droid_lkm*.ko
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: droid_lkm-debug-${{ matrix.variant }}-${{ matrix.target.kmi }}
+          path: out-debug/droid_lkm-${{ matrix.variant }}-${{ matrix.target.kmi }}-debug.tar.gz
           if-no-files-found: error
 
   package:
@@ -116,9 +138,22 @@ jobs:
               echo "$var/$k: $(ls "$dst/$k" | tr '\n' ' ')"
             done
           }
+          collect_debug() {
+            local var=$1
+            local dst=$2
+            local d
+            mkdir -p "$dst"
+            for d in art/droid_lkm-debug-"$var"-*/; do
+              [ -d "$d" ] || { echo "missing debug artifacts for $var"; return 1; }
+              cp "$d"/*.tar.gz "$dst/"
+            done
+          }
           collect_variant standard out
           collect_variant native out-native
           collect_variant both out-both
+          collect_debug standard build/debug-syms/standard
+          collect_debug native build/debug-syms/native
+          collect_debug both build/debug-syms/both
 
       - name: Package all flavors
         id: pkg
@@ -131,9 +166,12 @@ jobs:
             ver=$(sed -n 's/^version=//p' module/module.prop | head -n 1 | tr -d '\r')
           fi
           gradle --no-daemon packageAllFlavors $args
+          tar -cf "build/dist/phDroid-debug-syms-${ver}-standard.tar" -C build/debug-syms/standard .
+          tar -cf "build/dist/phDroid-debug-syms-${ver}-native.tar" -C build/debug-syms/native .
+          tar -cf "build/dist/phDroid-debug-syms-${ver}-main-native.tar" -C build/debug-syms/both .
           ls -lh build/dist
           python3 - "$ver" <<'PY'
-          import json, sys, zipfile
+          import json, sys, tarfile, zipfile
           ver = sys.argv[1]
           zips = [
               f"build/dist/phDroid-{ver}.zip",
@@ -152,10 +190,30 @@ jobs:
                           assert f"bin/{kmi}/{mod}" in names, f"missing {mod} in {zp} {kmi}"
                           assert mod in mfiles, f"manifest missing {mod} in {zp} {kmi}"
               print(f"VERIFIED {zp}")
+          all_kmis = [
+              "android12-5.10", "android13-5.10", "android13-5.15", "android14-5.15",
+              "android14-6.1", "android15-6.6", "android16-6.12", "android17-6.18",
+          ]
+          dbg_specs = [
+              ("standard", f"build/dist/phDroid-debug-syms-{ver}-standard.tar"),
+              ("native", f"build/dist/phDroid-debug-syms-{ver}-native.tar"),
+              ("both", f"build/dist/phDroid-debug-syms-{ver}-main-native.tar"),
+          ]
+          for var, tp in dbg_specs:
+              expected = {f"droid_lkm-{var}-{kmi}-debug.tar.gz" for kmi in all_kmis}
+              with tarfile.open(tp, "r") as tf:
+                  members = {m.name.lstrip("./") for m in tf.getmembers() if m.isfile()}
+              assert members == expected, (
+                  f"member mismatch in {tp}: extra={sorted(members - expected)} missing={sorted(expected - members)}"
+              )
+              print(f"VERIFIED {tp}")
           PY
           echo "standard=build/dist/phDroid-${ver}.zip" >> "$GITHUB_OUTPUT"
           echo "native=build/dist/phDroid-${ver}-native.zip" >> "$GITHUB_OUTPUT"
           echo "main_native=build/dist/phDroid-${ver}-main-native.zip" >> "$GITHUB_OUTPUT"
+          echo "debug_standard=build/dist/phDroid-debug-syms-${ver}-standard.tar" >> "$GITHUB_OUTPUT"
+          echo "debug_native=build/dist/phDroid-debug-syms-${ver}-native.tar" >> "$GITHUB_OUTPUT"
+          echo "debug_main_native=build/dist/phDroid-debug-syms-${ver}-main-native.tar" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -175,8 +233,29 @@ jobs:
           path: ${{ steps.pkg.outputs.main_native }}
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phDroid-debug-syms-standard
+          path: ${{ steps.pkg.outputs.debug_standard }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phDroid-debug-syms-native
+          path: ${{ steps.pkg.outputs.debug_native }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phDroid-debug-syms-main-native
+          path: ${{ steps.pkg.outputs.debug_main_native }}
+          if-no-files-found: error
+
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          files: build/dist/*.zip
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            build/dist/*.zip
+            build/dist/phDroid-debug-syms-*.tar
           generate_release_notes: true

@@ -10,6 +10,18 @@ on:
       - 'deps.lst'
       - '.sdk-version'
       - 'scripts/fetch-deps.sh'
+      - 'scripts/strip-ko.sh'
+      - 'scripts/audit-ko-relocs.sh'
+      - '.github/workflows/native.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Makefile'
+      - 'mk/**'
+      - 'deps.lst'
+      - '.sdk-version'
+      - 'scripts/fetch-deps.sh'
+      - 'scripts/strip-ko.sh'
       - 'scripts/audit-ko-relocs.sh'
       - '.github/workflows/native.yml'
 
@@ -58,6 +70,9 @@ jobs:
             echo "build log is not clean"
             exit 1
           fi
+
+      - name: Strip debug sections
+        run: make VER=${{ matrix.kmi }} strip-ko
 
       - name: Relocation audit
         run: make VER=${{ matrix.kmi }} audit-ko

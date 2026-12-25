@@ -9,6 +9,19 @@ on:
       - 'deps.lst'
       - '.sdk-version'
       - 'scripts/fetch-deps.sh'
+      - 'scripts/strip-ko.sh'
+      - 'scripts/audit-ko-relocs.sh'
+      - 'scripts/test-audit-ko-relocs.sh'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'Makefile'
+      - 'mk/**'
+      - 'deps.lst'
+      - '.sdk-version'
+      - 'scripts/fetch-deps.sh'
+      - 'scripts/strip-ko.sh'
       - 'scripts/audit-ko-relocs.sh'
       - 'scripts/test-audit-ko-relocs.sh'
       - '.github/workflows/build.yml'
@@ -49,6 +62,9 @@ jobs:
             echo "build log is not clean"
             exit 1
           fi
+
+      - name: Strip debug sections
+        run: make VER=${{ matrix.target.kmi }} strip-ko
 
       - name: Test relocation parser
         if: matrix.target.kmi == 'android15-6.6'

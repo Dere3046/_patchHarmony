@@ -240,7 +240,7 @@ endif
 # ccflags-y += -DHK_NO_PA
 ccflags-y += -DCONFIG_KERNSC_PATCH -DCONFIG_KERNSC_DISCOVER
 
-.PHONY: all clean module audit-ko
+.PHONY: all clean module audit-ko strip-ko
 all:
 	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y) $(droid_lkm_misc-y) $(droid_lkm_xt-y) $(droid_lkm_devtmpfs-y) $(droid_lkm_userns-y))))
 	# 6.18 kbuild derives src from srcroot, older kernels ignore it
@@ -250,6 +250,10 @@ clean:
 
 module:
 	gradle -q packageModule
+
+# Strip DWARF debug sections only; keeps .symtab, .BTF, .modinfo, and runtime relocs.
+strip-ko:
+	$(MDIR)/scripts/strip-ko.sh $(addprefix $(ODIR)/,$(obj-m:.o=.ko))
 
 # Audit exactly what this Kbuild selected, including any missing output.
 audit-ko:

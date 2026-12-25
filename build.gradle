@@ -220,9 +220,19 @@ def registerFlavorTasks = { String fl, boolean primary ->
                     throw new GradleException("${scriptName} placeholder substitution failed for flavor ${fl}")
                 }
             }
+            def keepDebug = Boolean.parseBoolean((project.findProperty('keepDebug') ?: 'false').toString())
+            def stripScript = file('scripts/strip-ko.sh')
             def bin = new File(stageDir.get().asFile, 'bin')
             if (bin.isDirectory()) bin.eachDir { dir ->
                 def modules = (dir.listFiles() ?: []).findAll { it.isFile() && it.name.endsWith('.ko') }.sort { it.name }
+                if (!keepDebug && modules) {
+                    def cmd = ['sh', stripScript.absolutePath] + modules.collect { it.absolutePath }
+                    def proc = new ProcessBuilder(cmd).redirectErrorStream(true).start()
+                    def out = proc.inputStream.getText('UTF-8')
+                    if (proc.waitFor() != 0) {
+                        throw new GradleException("strip-ko failed in ${dir.name}:\n${out}")
+                    }
+                }
                 def inspected = modules.collectEntries { ko -> [(ko.name): readKoMetadata(ko)] }
                 def presentConsumers = miscConsumerKos.keySet().findAll { inspected.containsKey(it) }
                 if (inspected.containsKey('droid_lkm_misc.ko')) {
