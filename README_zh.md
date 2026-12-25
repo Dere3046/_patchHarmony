@@ -20,7 +20,7 @@
 | **6.18** | Android 17 | `android17-6.18` |
 
 5.15 至 6.12 额外构建可选扩展模块组：由 `droid_lkm_misc.ko` 作为共享宿主提供
-`khook`、`ti` 与状态面服务，按需加载独立的 `droid_lkm_xt.ko`（`xt_addrtype`）、
+`khook`、`ti` 与状态面服务，按需加载独立的 `droid_lkm_xt.ko`（网络过滤扩展，含 `xt_addrtype` 与 `ip6table_nat`）、
 `droid_lkm_devtmpfs.ko`（`devtmpfs`）和 `droid_lkm_userns.ko`（面向部分沙盒场景的
 模拟用户命名空间，**不支持 Rootless 容器**）。
 
