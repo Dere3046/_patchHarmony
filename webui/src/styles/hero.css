@@ -72,12 +72,6 @@
   letter-spacing: -0.01em;
 }
 
-.hero-meta {
-  font-size: 12px;
-  opacity: 0.85;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-
 .banner-blocked {
   display: flex;
   align-items: center;

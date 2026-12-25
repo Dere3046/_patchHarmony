@@ -160,7 +160,6 @@ export function SpringCard({ className, pulseKey = 0, children }: SpringCardProp
     try {
       el.setPointerCapture(e.pointerId);
     } catch {
-      // ignore synthetic events
     }
 
     draggingRef.current = true;

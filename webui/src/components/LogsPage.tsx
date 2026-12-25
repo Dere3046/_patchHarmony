@@ -4,19 +4,21 @@
  */
 
 import { getLangStrings } from '../i18n';
-import type { Lang, LogKind } from '../types';
+import type { Lang, LogTabKey, StatusSnapshot } from '../types';
 import { MduiFilterChip, MduiTabs } from './MduiControls';
+import { ModuleInternals } from './ModuleInternals';
 
 interface LogsPageProps {
   lang: Lang;
-  logTab: LogKind;
+  snapshot: StatusSnapshot;
+  logTab: LogTabKey;
   moduleLogs: string[];
   dmesgLogs: string[];
   searchQuery: string;
   onlyPhdroid: boolean;
   onlyWarnErr: boolean;
   busy: boolean;
-  onSwitchLogTab: (tab: LogKind) => void;
+  onSwitchLogTab: (tab: LogTabKey) => void;
   onSearchChange: (q: string) => void;
   onToggleOnlyPhdroid: (selected: boolean) => void;
   onToggleOnlyWarnErr: (selected: boolean) => void;
@@ -46,6 +48,7 @@ function lineClass(line: string): string {
 
 export function LogsPage({
   lang,
+  snapshot,
   logTab,
   moduleLogs,
   dmesgLogs,
@@ -80,62 +83,71 @@ export function LogsPage({
   return (
     <>
       <div className="card">
-        <div className="logs-tabs-wrap">
+        <div className="logs-tabs-wrap" style={{ marginBottom: logTab === 'internals' ? '-18px' : '14px' }}>
           <MduiTabs
             value={logTab}
             variant="secondary"
             fullWidth
-            onChange={(next) => onSwitchLogTab(next as LogKind)}
+            onChange={(next) => onSwitchLogTab(next as LogTabKey)}
           >
+            <mdui-tab value="internals">{dict.tabModuleInternals}</mdui-tab>
             <mdui-tab value="module">{dict.tabModuleLog}</mdui-tab>
             <mdui-tab value="dmesg">{dict.tabKernelLog}</mdui-tab>
           </MduiTabs>
         </div>
 
-        <div className="log-toolbar">
-          <input
-            type="text"
-            className="text-input"
-            style={{ flex: 1, minWidth: '160px' }}
-            placeholder={dict.logSearchPlaceholder}
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-          />
-          <mdui-button variant="tonal" onClick={() => onCopyLogs(lines.join('\n'))}>
-            {dict.copyBtn}
-          </mdui-button>
-          {logTab === 'module' && (
-            <mdui-button variant="outlined" disabled={busy} onClick={onClearModuleLogs}>
-              {dict.clearBtn}
-            </mdui-button>
-          )}
-        </div>
-
-        <div className="log-toolbar" style={{ marginTop: '10px' }}>
-          <MduiFilterChip
-            selected={onlyPhdroid}
-            visible={logTab === 'dmesg'}
-            onToggle={onToggleOnlyPhdroid}
-          >
-            {dict.onlyModuleFilter}
-          </MduiFilterChip>
-          <MduiFilterChip selected={onlyWarnErr} onToggle={onToggleOnlyWarnErr}>
-            {dict.onlyWarnErrFilter}
-          </MduiFilterChip>
-        </div>
-      </div>
-
-      <div className="log-box">
-        {!lines.length ? (
-          dict.emptyLog
-        ) : (
-          lines.map((line, i) => (
-            <div key={i} className={lineClass(line)}>
-              {line}
+        {logTab !== 'internals' && (
+          <>
+            <div className="log-toolbar">
+              <input
+                type="text"
+                className="text-input"
+                style={{ flex: 1, minWidth: '160px' }}
+                placeholder={dict.logSearchPlaceholder}
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+              />
+              <mdui-button variant="tonal" onClick={() => onCopyLogs(lines.join('\n'))}>
+                {dict.copyBtn}
+              </mdui-button>
+              {logTab === 'module' && (
+                <mdui-button variant="outlined" disabled={busy} onClick={onClearModuleLogs}>
+                  {dict.clearBtn}
+                </mdui-button>
+              )}
             </div>
-          ))
+
+            <div className="log-toolbar" style={{ marginTop: '10px' }}>
+              <MduiFilterChip
+                selected={onlyPhdroid}
+                visible={logTab === 'dmesg'}
+                onToggle={onToggleOnlyPhdroid}
+              >
+                {dict.onlyModuleFilter}
+              </MduiFilterChip>
+              <MduiFilterChip selected={onlyWarnErr} onToggle={onToggleOnlyWarnErr}>
+                {dict.onlyWarnErrFilter}
+              </MduiFilterChip>
+            </div>
+          </>
         )}
       </div>
+
+      {logTab === 'internals' ? (
+        <ModuleInternals lang={lang} snapshot={snapshot} />
+      ) : (
+        <div className="log-box">
+          {!lines.length ? (
+            dict.emptyLog
+          ) : (
+            lines.map((line, i) => (
+              <div key={i} className={lineClass(line)}>
+                {line}
+              </div>
+            ))
+          )}
+        </div>
+      )}
     </>
   );
 }

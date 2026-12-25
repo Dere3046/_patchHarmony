@@ -9,7 +9,7 @@ export const CAPABILITY_PROBE = [
   '  probe "${fs}_fs" "(^|[[:space:]])$fs$" /proc/filesystems',
   '  probe "${fs}_mounted" "^[^ ]+ [^ ]+ $fs " /proc/self/mounts',
   'done',
-  // Synthetic entries may support lookup by name without appearing in readdir.
+  // synthetic entries may resolve by name without readdir
   'for ns in pid pid_for_children ipc user; do',
   '  [ -L "/proc/self/ns/$ns" ] && echo "proc_$ns=1" || echo "proc_$ns=0"',
   'done',

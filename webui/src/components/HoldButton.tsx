@@ -76,7 +76,6 @@ export function HoldButton({
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // ignore synthetic events
     }
 
     activeRef.current = true;

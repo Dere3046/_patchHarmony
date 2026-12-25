@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hasKo, parseStatusOutput } from '../src/api/parser.ts';
 import {
+  canonicalizeModules,
   extraParamError,
   readForm,
   resetForm,
@@ -23,7 +24,7 @@ function snapshot(config, multi = true, mods = []) {
     '###PHDROID:meta###', `kmi=${kmi}`,
     '###PHDROID:kmis###', ...(multi ? [old] : []), kmi,
     '###PHDROID:kos###', ...(multi ? [`${old}/droid_lkm.ko`] : []),
-    `${kmi}/droid_lkm.ko`, `${kmi}/droid_lkm_vendor.ko`,
+    `${kmi}/droid_lkm.ko`, `${kmi}/droid_lkm_vendor.ko`, `${kmi}/droid_lkm_devtmpfs.ko`,
     ...(mods.length ? ['###PHDROID:modules###', ...mods] : []),
     '###PHDROID:config###', config
   ].join('\n'));
@@ -88,7 +89,7 @@ test('dormant options survive a switch to a KMI without vendor, including a rese
 });
 
 test('bare kernel booleans mean true; edit or reset only the recognized option', () => {
-  const input = `kmi=${kmi}\nmodules=droid_lkm droid_lkm_vendor\ndroid_lkm=verbose=0 opaque verbose`;
+  const input = `kmi=${kmi}\nmodules=droid_lkm droid_lkm_vendor droid_lkm_devtmpfs\ndroid_lkm=verbose=0 opaque verbose`;
   const s = snapshot(input);
   const form = readForm(s, 'main');
   assert.equal(form.values.droid_lkm.verbose, '1');
@@ -137,8 +138,25 @@ test('reset clears incompatible harmonized params while untouched round-trip rem
   const reset = resetForm(s, form, 'main');
   assert.equal(
     serializeForm(s, reset, 'main'),
-    `kmi=${kmi}\nmodules=droid_lkm droid_lkm_vendor\ndroid_lkm=`
+    `kmi=${kmi}\nmodules=droid_lkm droid_lkm_vendor droid_lkm_devtmpfs\ndroid_lkm=`
   );
+});
+
+test('setModule cascades main off, auto-enables main, and canonicalizes order', () => {
+  assert.deepEqual(
+    canonicalizeModules(['addon', 'droid_lkm_devtmpfs', 'droid_lkm_vendor', 'droid_lkm']),
+    ['droid_lkm', 'droid_lkm_vendor', 'droid_lkm_devtmpfs', 'addon']
+  );
+
+  const s = snapshot(`kmi=${kmi}\nmodules=droid_lkm droid_lkm_vendor droid_lkm_devtmpfs addon`);
+  const offMain = setModule(readForm(s, 'main'), 'droid_lkm', false);
+  assert.deepEqual(offMain.modules, ['addon']);
+
+  const withDev = setModule(offMain, 'droid_lkm_devtmpfs', true);
+  assert.deepEqual(withDev.modules, ['droid_lkm', 'droid_lkm_devtmpfs', 'addon']);
+
+  const withBoth = setModule(withDev, 'droid_lkm_vendor', true);
+  assert.deepEqual(withBoth.modules, ['droid_lkm', 'droid_lkm_vendor', 'droid_lkm_devtmpfs', 'addon']);
 });
 
 test('extraParamError flags whitespace, equals in key, and schema duplicates', () => {
@@ -149,10 +167,10 @@ test('extraParamError flags whitespace, equals in key, and schema duplicates', (
   assert.equal(extraParamError([{ id: 1, mod: 'droid_lkm', key: 'custom', val: '1' }]), null);
 });
 
-test('unloadedSelectedModules tracks incremental vendor loads per KMI', () => {
+test('unloadedSelectedModules tracks incremental vendor and devtmpfs loads per KMI', () => {
   const input = [
     `kmi=${kmi}`,
-    'modules=droid_lkm droid_lkm_vendor',
+    'modules=droid_lkm droid_lkm_vendor droid_lkm_devtmpfs',
     'droid_lkm_vendor=ghost=0'
   ].join('\n');
   const s = snapshot(input, true, [
@@ -162,7 +180,7 @@ test('unloadedSelectedModules tracks incremental vendor loads per KMI', () => {
   assert.deepEqual(form.values.droid_lkm_vendor, { ghost: '0', ghost_match: 'oplus_' });
   form.values.droid_lkm_vendor.ghost = '1';
   assert.equal(serializeForm(s, form, 'main'), input.replace('droid_lkm_vendor=ghost=0', 'droid_lkm_vendor='));
-  assert.deepEqual(unloadedSelectedModules(s, kmi, form.modules), ['droid_lkm_vendor']);
+  assert.deepEqual(unloadedSelectedModules(s, kmi, form.modules), ['droid_lkm_vendor', 'droid_lkm_devtmpfs']);
   assert.deepEqual(unloadedSelectedModules(s, old, form.modules), []);
   assert.deepEqual(unloadedSelectedModules(s, kmi, ['droid_lkm']), []);
 });

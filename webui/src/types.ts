@@ -6,7 +6,9 @@
 export type Lang = 'zh' | 'en';
 export type TabKey = 'overview' | 'config' | 'logs';
 export type LogKind = 'module' | 'dmesg';
+export type LogTabKey = 'internals' | 'module' | 'dmesg';
 export type ThemeMode = 'auto' | 'light' | 'dark';
+export type NavDockStyle = 'floating' | 'docked';
 export type PidBackendMask = 'main' | 'native' | 'both' | 'unknown';
 export type BuildFlavor = 'auto' | 'standard' | 'native' | 'main-native';
 export type ResolvedFlavor = 'standard' | 'native' | 'main-native';
@@ -18,7 +20,8 @@ export interface FlavorCapabilities {
 }
 
 export type ParamType = 'bool' | 'enum' | 'str' | 'num';
-export type ModuleName = 'droid_lkm' | 'droid_lkm_vendor';
+export type SubModuleName = 'droid_lkm_vendor' | 'droid_lkm_devtmpfs';
+export type ModuleName = 'droid_lkm' | SubModuleName;
 
 export interface ParamSpec {
   key: string;
@@ -27,6 +30,12 @@ export interface ParamSpec {
   opts?: Record<Lang, [string, string][]>;
   label: Record<Lang, string>;
   desc: Record<Lang, string>;
+}
+
+export interface SubModuleSpec {
+  id: SubModuleName;
+  label: Record<Lang, string>;
+  params: ParamSpec[];
 }
 
 export interface ExtraParam {
@@ -118,6 +127,7 @@ export interface StatusSnapshot {
   kos: string[];
   loaded: boolean;
   vendorLoaded: boolean;
+  devtmpfsLoaded: boolean;
   refs?: Partial<Record<ModuleName, number>>;
   ghostStats?: Record<string, string>;
   ddlStats?: Record<string, string>;
@@ -132,5 +142,6 @@ export interface SavedConfigMap {
   modules: string[];
   droid_lkm: string;
   droid_lkm_vendor: string;
+  droid_lkm_devtmpfs: string;
   raw: Record<string, string>;
 }

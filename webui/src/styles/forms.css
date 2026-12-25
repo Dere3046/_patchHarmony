@@ -83,6 +83,7 @@
   max-height: 56vh;
   overflow: auto;
   white-space: pre;
+  touch-action: pan-x pan-y;
 }
 
 .mdui-theme-light .log-box {
@@ -109,14 +110,95 @@
   color: #a1d39a;
 }
 
+.seg-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--ph-shape-full);
+  background: rgb(var(--mdui-color-surface-container-high));
+  border: 1px solid color-mix(in srgb, rgb(var(--mdui-color-outline-variant)) 55%, transparent);
+  flex-shrink: 0;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.seg-group.dragging {
+  cursor: grabbing;
+}
+
+.seg-pill {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: var(--ph-shape-full);
+  background: rgb(var(--mdui-color-secondary-container));
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  will-change: transform, width, opacity;
+  transition: background-color 220ms ease;
+}
+
+.seg-btn {
+  position: relative;
+  z-index: 1;
+  border: none;
+  background: transparent;
+  color: rgb(var(--mdui-color-on-surface-variant));
+  border-radius: var(--ph-shape-full);
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 180ms ease;
+}
+
+.seg-btn.active {
+  color: rgb(var(--mdui-color-on-secondary-container));
+  font-weight: 600;
+}
+
+.seg-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
 .swatch-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 10px;
   margin: 12px 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.swatch-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: var(--ph-shape-medium);
+  border: 2px solid rgb(var(--mdui-color-primary));
+  background: rgb(var(--mdui-color-primary-container));
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transform-origin: center center;
+  will-change: transform, width, height, opacity;
+  transition: background-color 260ms ease, border-color 260ms ease;
 }
 
 .swatch-item {
+  position: relative;
+  z-index: 1;
   border: 2px solid transparent;
   background: rgb(var(--mdui-color-surface-container));
   border-radius: var(--ph-shape-medium);
@@ -129,12 +211,17 @@
   color: rgb(var(--mdui-color-on-surface));
   font-size: 11px;
   font-weight: 500;
+  transition: background-color 200ms ease, color 220ms ease;
+}
+
+.swatch-item:hover:not(.selected) {
+  background: rgb(var(--mdui-color-surface-container-high));
 }
 
 .swatch-item.selected {
-  border-color: rgb(var(--mdui-color-primary));
-  background: rgb(var(--mdui-color-primary-container));
+  background: transparent;
   color: rgb(var(--mdui-color-on-primary-container));
+  font-weight: 600;
 }
 
 .swatch-circle {
@@ -145,9 +232,45 @@
   align-items: center;
   justify-content: center;
   color: #ffffff;
-  font-size: 14px;
-  font-weight: 700;
   box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.28);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.swatch-item.selected .swatch-circle {
+  transform: scale(1.06);
+}
+
+.swatch-check {
+  width: 16px;
+  height: 16px;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.swatch-check path {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  transition: stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.swatch-item.selected .swatch-check {
+  opacity: 1;
+}
+
+.swatch-item.selected .swatch-check path {
+  stroke-dashoffset: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seg-pill,
+  .seg-btn,
+  .swatch-cursor,
+  .swatch-item,
+  .swatch-circle,
+  .swatch-check,
+  .swatch-check path {
+    transition: none;
+  }
 }
 
 .custom-color-row {

@@ -108,18 +108,21 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       kmis: ['android16-6.12'],
       kos: [
         'droid_lkm.ko',
-        'droid_lkm_vendor.ko'
+        'droid_lkm_vendor.ko',
+        'droid_lkm_devtmpfs.ko'
       ],
       loaded: true,
       vendorLoaded: true,
+      devtmpfsLoaded: true,
       refs: {
         droid_lkm: 2,
-        droid_lkm_vendor: 0
+        droid_lkm_vendor: 0,
+        droid_lkm_devtmpfs: 1
       },
       ghostStats: { state: 'active', route: 'text', recovered: '2', sentinel: '5' },
       ddlStats: { state: 'absent', route: 'none', bounds_skips: '0' },
       savedConfigText:
-        'modules=droid_lkm droid_lkm_vendor',
+        'modules=droid_lkm droid_lkm_vendor droid_lkm_devtmpfs',
       activeMainParams: { route: '0', gate: '0', mqueue: '1', nspid: '1', pid_impl: baseImpl },
       activeVendorParams: { ghost: '1', ghost_match: 'oplus_' },
       features: fullFeatures
@@ -142,6 +145,7 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko'],
       loaded: true,
       vendorLoaded: true,
+      devtmpfsLoaded: false,
       savedConfigText:
         'modules=droid_lkm droid_lkm_vendor\ndroid_lkm=route=2 gate=1 nspid_append=1 degrade=1 verbose=1',
       activeMainParams: {
@@ -206,6 +210,7 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       kos: ['droid_lkm.ko'],
       loaded: true,
       vendorLoaded: false,
+      devtmpfsLoaded: false,
       savedConfigText: 'modules=droid_lkm\ndroid_lkm=degrade=1',
       activeMainParams: { degrade: '1', pid_impl: baseImpl },
       activeVendorParams: {},
@@ -253,9 +258,11 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       },
       kmis: ['android12-5.10', 'android13-5.10', 'android15-6.6'],
       kos: ['android12-5.10/droid_lkm.ko', 'android13-5.10/droid_lkm.ko',
-        'android15-6.6/droid_lkm.ko', 'android15-6.6/droid_lkm_vendor.ko'],
+        'android15-6.6/droid_lkm.ko', 'android15-6.6/droid_lkm_vendor.ko',
+        'android15-6.6/droid_lkm_devtmpfs.ko'],
       loaded: false,
       vendorLoaded: false,
+      devtmpfsLoaded: false,
       savedConfigText: 'modules=droid_lkm',
       activeMainParams: {},
       activeVendorParams: {},
@@ -278,11 +285,13 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
       kmis: ['android16-6.12'],
       kos: [
         'droid_lkm.ko',
-        'droid_lkm_vendor.ko'
+        'droid_lkm_vendor.ko',
+        'droid_lkm_devtmpfs.ko'
       ],
       loaded: false,
       vendorLoaded: false,
-      savedConfigText: 'modules=droid_lkm droid_lkm_vendor',
+      devtmpfsLoaded: false,
+      savedConfigText: 'modules=droid_lkm droid_lkm_vendor droid_lkm_devtmpfs',
       activeMainParams: {},
       activeVendorParams: {},
       features: null
@@ -304,6 +313,7 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
     kos: ['droid_lkm.ko', 'droid_lkm_vendor.ko'],
     loaded: false,
     vendorLoaded: false,
+    devtmpfsLoaded: false,
     savedConfigText: 'modules=droid_lkm droid_lkm_vendor',
     activeMainParams: {},
     activeVendorParams: {},
@@ -420,11 +430,18 @@ class MockBackend {
         `11-21 00:49:20 [manual] insmod droid_lkm${kmiNote} params=[${conf.droid_lkm}] rc=0`
       );
     }
-    if (!wasVendor && wantVendor) {
+    if (snap.loaded && !wasVendor && wantVendor) {
       snap.vendorLoaded = true;
       snap.activeVendorParams = kvToObj(conf.droid_lkm_vendor, defVendor);
       this.moduleLogs.push(
         `11-21 00:49:20 [manual] insmod droid_lkm_vendor params=[${conf.droid_lkm_vendor}] rc=0`
+      );
+    }
+    const wantDevtmpfs = conf.modules.includes('droid_lkm_devtmpfs') && hasKo(snap.kos, kmi, 'droid_lkm_devtmpfs');
+    if (snap.loaded && !snap.devtmpfsLoaded && wantDevtmpfs) {
+      snap.devtmpfsLoaded = true;
+      this.moduleLogs.push(
+        `11-21 00:49:20 [manual] insmod droid_lkm_devtmpfs params=[${conf.droid_lkm_devtmpfs}] rc=0`
       );
     }
   }

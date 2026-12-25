@@ -21,6 +21,7 @@ function fixture(t) {
     writeFileSync(join(dir, 'droid_lkm.ko'), 'pid_backends=both');
   }
   writeFileSync(join(root, 'bin/android15-6.6/droid_lkm_vendor.ko'), '');
+  writeFileSync(join(root, 'bin/android15-6.6/droid_lkm_devtmpfs.ko'), '');
   return root;
 }
 
@@ -39,7 +40,7 @@ test('loader resolves a payload, not each optional module across unrelated KMIs'
   assert.equal(run('find_ko droid_lkm_vendor', '5.10.1-perf').status, 1);
   assert.equal(run('find_ko droid_lkm_vendor').stdout.trim(), join(root, 'bin/android15-6.6/droid_lkm_vendor.ko'));
   const names = run('detect_modules').stdout.trim().split(/\s+/);
-  assert.deepEqual(names, ['droid_lkm', 'droid_lkm_vendor']);
+  assert.deepEqual(names, ['droid_lkm', 'droid_lkm_vendor', 'droid_lkm_devtmpfs']);
   const dupCfg = join(root, 'dup.conf');
   writeFileSync(dupCfg, 'modules=droid_lkm\nmodules=\n');
   assert.equal(run(`has_modules "${dupCfg}"`).status, 1);
@@ -74,16 +75,17 @@ test('refresh reads a synthetic WebView tree without seeding config or running s
   assert.equal(readFileSync(join(data, 'config.conf'), 'utf8'), 'modules=droid_lkm\n');
 });
 
-test('service.sh strips CRLF and skips absent optional vendor module cleanly', (t) => {
+test('service.sh strips CRLF, orders droid_lkm first, and skips absent optional submodules cleanly', (t) => {
   const root = fixture(t);
   const data = join(root, 'data');
   mkdirSync(data, { recursive: true });
   const cfg = join(data, 'config.conf');
-  writeFileSync(cfg, 'kmi=android15-6.6\r\nmodules=droid_lkm droid_lkm_vendor\r\ndroid_lkm_vendor=ghost=1\r\n');
+  writeFileSync(cfg, 'kmi=android15-6.6\r\nmodules=droid_lkm_devtmpfs droid_lkm_vendor droid_lkm\r\ndroid_lkm_vendor=ghost=1\r\n');
 
   const src = readFileSync(new URL('../../module/service.sh', import.meta.url), 'utf8');
   const fns = [
-    'conf_get', 'has_modules', 'find_ko', 'is_optional_mod', 'install_with_conf'
+    'conf_get', 'has_modules', 'find_ko', 'is_optional_mod', 'is_sub_mod',
+    'order_modules', 'install_with_conf'
   ].map((name) =>
     src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]).join('\n');
 
@@ -91,19 +93,25 @@ test('service.sh strips CRLF and skips absent optional vendor module cleanly', (
     MODDIR=${JSON.stringify(root)}
     DATA=${JSON.stringify(data)}
     LOG=${JSON.stringify(join(data, 'phdroid.log'))}
+    STATE=${JSON.stringify(join(data, 'loaded'))}
+    : > "$STATE"
     log() { :; }
     sanitize_params() { printf '%s\\n' "$2"; }
-    is_loaded() { [ "$1" = "droid_lkm" ]; }
-    insmod() { local k=$1; shift; echo "LOAD $(basename "$k") [$*]"; return 0; }
+    is_loaded() { grep -qx "$1" "$STATE"; }
+    insmod() { local k=$1; shift; local n=$(basename "$k" .ko); echo "$n" >> "$STATE"; echo "LOAD $n.ko [$*]"; return 0; }
     ${fns}
     install_with_conf ${JSON.stringify(cfg)} manual
   `], { env: { PATH: '/bin:/usr/bin' }, encoding: 'utf8' });
   assert.equal(ok.status, 0, ok.stderr);
-  assert.match(ok.stdout, /^LOAD droid_lkm_vendor\.ko \[ghost=1\]$/m);
+  assert.deepEqual(ok.stdout.trim().split('\n'), [
+    'LOAD droid_lkm.ko []',
+    'LOAD droid_lkm_vendor.ko [ghost=1]',
+    'LOAD droid_lkm_devtmpfs.ko []'
+  ]);
 
-  const oldCfg = join(data, 'old.conf');
-  writeFileSync(oldCfg, 'kmi=android12-5.10\nmodules=droid_lkm droid_lkm_vendor\n');
-  const oldRun = spawnSync('sh', ['-c', `
+  const noMainCfg = join(data, 'nomain.conf');
+  writeFileSync(noMainCfg, 'kmi=android15-6.6\nmodules=droid_lkm_vendor\n');
+  const noMainRun = spawnSync('sh', ['-c', `
     MODDIR=${JSON.stringify(root)}
     DATA=${JSON.stringify(data)}
     LOG=${JSON.stringify(join(data, 'phdroid.log'))}
@@ -111,6 +119,24 @@ test('service.sh strips CRLF and skips absent optional vendor module cleanly', (
     sanitize_params() { printf '%s\\n' "$2"; }
     is_loaded() { return 1; }
     insmod() { echo "LOAD $(basename "$1")"; return 0; }
+    ${fns}
+    install_with_conf ${JSON.stringify(noMainCfg)} manual
+  `], { env: { PATH: '/bin:/usr/bin' }, encoding: 'utf8' });
+  assert.equal(noMainRun.status, 1);
+  assert.match(noMainRun.stderr, /droid_lkm_vendor requires droid_lkm loaded first/);
+
+  const oldCfg = join(data, 'old.conf');
+  writeFileSync(oldCfg, 'kmi=android12-5.10\nmodules=droid_lkm droid_lkm_vendor droid_lkm_devtmpfs\n');
+  const oldRun = spawnSync('sh', ['-c', `
+    MODDIR=${JSON.stringify(root)}
+    DATA=${JSON.stringify(data)}
+    LOG=${JSON.stringify(join(data, 'phdroid.log'))}
+    STATE=${JSON.stringify(join(data, 'old_loaded'))}
+    : > "$STATE"
+    log() { :; }
+    sanitize_params() { printf '%s\\n' "$2"; }
+    is_loaded() { grep -qx "$1" "$STATE"; }
+    insmod() { local n=$(basename "$1" .ko); echo "$n" >> "$STATE"; echo "LOAD $n.ko"; return 0; }
     ${fns}
     install_with_conf ${JSON.stringify(oldCfg)} boot
   `], { env: { PATH: '/bin:/usr/bin' }, encoding: 'utf8' });

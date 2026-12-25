@@ -106,7 +106,7 @@ export async function fetchStatus(): Promise<StatusSnapshot> {
     return mockBackend.getStatus();
   }
   const script = [
-    // Refresh must not provision, repair or overwrite any files.
+    // refresh must not write or repair files
     'CFG="$DATA/config.conf"',
     'has_mods() { [ -f "$1" ] && [ -n "$(sed -n "s/^modules=//p" "$1" 2>/dev/null | tail -n 1 | tr -d " \\t\\r")" ]; }',
     'if ! has_mods "$CFG" && has_mods "$MODDIR/config.conf"; then CFG="$MODDIR/config.conf"; fi',
@@ -151,7 +151,7 @@ export async function fetchStatus(): Promise<StatusSnapshot> {
     'echo "###PHDROID:kos###"',
     'for f in "$MODDIR"/bin/*/*.ko; do [ -f "$f" ] && printf "%s\\n" "${f#"$MODDIR"/bin/}"; done',
     'echo "###PHDROID:modules###"',
-    'grep -E "^droid_lkm(_vendor)? " /proc/modules 2>/dev/null || true',
+    'grep -E "^droid_lkm(_vendor|_devtmpfs)? " /proc/modules 2>/dev/null || true',
     'echo "###PHDROID:config###"',
     '[ -f "$CFG" ] && cat "$CFG"',
     'echo',

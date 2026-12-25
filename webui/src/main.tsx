@@ -7,8 +7,6 @@ import 'mdui/mdui.css';
 import 'mdui/components/button.js';
 import 'mdui/components/chip.js';
 import 'mdui/components/dialog.js';
-import 'mdui/components/segmented-button-group.js';
-import 'mdui/components/segmented-button.js';
 import 'mdui/components/switch.js';
 import 'mdui/components/tab.js';
 import 'mdui/components/tabs.js';

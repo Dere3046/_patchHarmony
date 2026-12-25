@@ -50,17 +50,19 @@ export function parseSavedConfig(text: string): SavedConfigMap {
     modules: (raw.modules || '').split(/\s+/).filter(Boolean),
     droid_lkm: raw.droid_lkm || '',
     droid_lkm_vendor: raw.droid_lkm_vendor || '',
+    droid_lkm_devtmpfs: raw.droid_lkm_devtmpfs || '',
     raw
   };
 }
 
 export const MODULES: ModuleName[] = [
   'droid_lkm',
-  'droid_lkm_vendor'
+  'droid_lkm_vendor',
+  'droid_lkm_devtmpfs'
 ];
 
 export function hasKo(kos: string[], kmi: string, mod: ModuleName): boolean {
-  // Legacy snapshots only carried basenames. Never union multiple KMI directories.
+  // legacy snapshots carry basenames only never merge across KMI dirs
   return kos.some((path) => path.includes('/'))
     ? kos.includes(`${kmi}/${mod}.ko`)
     : kos.includes(`${mod}.ko`);
@@ -269,7 +271,7 @@ function optionalFlag(value?: string): boolean | undefined {
 
 function vendorStats(value?: string) {
   if (!value) return;
-  // Keep 64-bit counters as decimal strings.
+  // keep 64bit counters as decimal strings
   const stats = parseKeyValues(value.split(/\s+/).join('\n'));
   if (stats.state) return stats;
 }
@@ -306,6 +308,7 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
   }
   const loaded = modLines.some((l) => /^droid_lkm\s/.test(l));
   const vendorLoaded = modLines.some((l) => /^droid_lkm_vendor\s/.test(l));
+  const devtmpfsLoaded = modLines.some((l) => /^droid_lkm_devtmpfs\s/.test(l));
   const activeVendorParams = parseSysParams((sections.params_droid_lkm_vendor || []).join('\n'));
   let configText = (sections.config || []).join('\n').replace(/\n$/, '');
   const saved = parseSavedConfig(configText);
@@ -349,6 +352,7 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
     kos,
     loaded,
     vendorLoaded,
+    devtmpfsLoaded,
     refs,
     ghostStats: vendorStats(activeVendorParams.ghost_stats),
     ddlStats: vendorStats(activeVendorParams.ddl_stats),

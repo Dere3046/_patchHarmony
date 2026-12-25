@@ -3,17 +3,20 @@
  * Copyright (C) 2026 dere3046
  */
 
+import { useState } from 'react';
 import {
   extraParamError,
+  isModuleLoaded,
   setModule,
   type ConfigForm
 } from '../api/config';
 import { hasKo, MODULES } from '../api/parser';
-import { getLangStrings, PARAMS_SCHEMA } from '../i18n';
+import { getLangStrings, PARAMS_SCHEMA, SUBMODULE_SPECS } from '../i18n';
 import type { Lang, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
-import { CloseIcon } from './Icons';
+import { ChevronIcon, CloseIcon } from './Icons';
 import { KmiSelect } from './KmiSelect';
-import { MduiSegmentedGroup, MduiSwitch } from './MduiControls';
+import { MduiSwitch } from './MduiControls';
+import { SegmentedControl } from './SegmentedControl';
 
 interface ParamsPageProps {
   lang: Lang;
@@ -48,11 +51,13 @@ export function ParamsPage({
 }: ParamsPageProps) {
   const dict = getLangStrings(lang);
   const zh = lang === 'zh';
+  const [treeOpen, setTreeOpen] = useState(false);
   const { kmi: selectedKmi, modules, extras: extraParams, values } = form;
   const formMain = values.droid_lkm;
   const available = (mod: ModuleName) => hasKo(snapshot.kos, selectedKmi, mod);
   const availCount = MODULES.filter(available).length;
-  const availText = zh ? `${availCount} 个可用模块` : `${availCount} available`;
+  const availText = zh ? `${availCount} 可用` : `${availCount} available`;
+  const selectedSubCount = SUBMODULE_SPECS.filter((sub) => modules.includes(sub.id)).length;
   const multiKmi = snapshot.kmis.length > 1;
   const hasSelection = MODULES.some((mod) => available(mod) && modules.includes(mod));
   const loadedBadge = (loaded: boolean) =>
@@ -90,16 +95,16 @@ export function ParamsPage({
 
   const paramDesc = (item: ParamSpec) => {
     if (item.key === 'pid_impl' && activeBackends === 'main') {
-      return zh ? '当前模块仅编入默认后端' : 'Only main backend built';
+      return zh ? '仅含 main 后端' : 'main backend only';
     }
     if (item.key === 'pid_impl' && activeBackends === 'native') {
-      return zh ? '当前模块仅编入原生后端 已禁用非原生模式' : 'Only native backend built main disabled';
+      return zh ? '仅含 native 后端' : 'native backend only';
     }
     if (item.key === 'nsproxy' && activeBackends === 'main') {
-      return zh ? '未编入原生后端 不可用' : 'Unavailable without native backend';
+      return zh ? '无 native 后端' : 'No native backend';
     }
     if (item.key === 'nsproxy' && formMain.pid_impl !== 'native') {
-      return zh ? '需先将 PID 后端切为原生' : 'Requires native PID backend';
+      return zh ? '需启用 native 后端' : 'Requires native backend';
     }
     return item.desc[lang];
   };
@@ -137,17 +142,16 @@ export function ParamsPage({
           )}
 
           {item.type === 'enum' && item.opts && (
-            <MduiSegmentedGroup value={val} onChange={(next) => update(item.key, next)}>
-              {item.opts[lang].map(([optVal, optLabel]) => (
-                <mdui-segmented-button
-                  key={optVal}
-                  value={optVal}
-                  disabled={isOptionDisabled(item, optVal)}
-                >
-                  {optLabel}
-                </mdui-segmented-button>
-              ))}
-            </MduiSegmentedGroup>
+            <SegmentedControl
+              ariaLabel={item.label[lang]}
+              value={val}
+              options={item.opts[lang].map(([optVal, optLabel]) => ({
+                value: optVal,
+                label: optLabel,
+                disabled: isOptionDisabled(item, optVal)
+              }))}
+              onChange={(next) => update(item.key, next)}
+            />
           )}
 
           {(item.type === 'str' || item.type === 'num') && (
@@ -181,37 +185,80 @@ export function ParamsPage({
             <KmiSelect options={snapshot.kmis} value={selectedKmi} onChange={onSelectKmi} disabled={busy} />
           </div>
         )}
-        <div className="row">
-          <div className="row-info">
-            <div className="row-label">
-              <span>{dict.mainModLabel}</span>
+        <div className="mod-root-card">
+          <div className="mod-root-row">
+            <div className="mod-root-left">
+              <button
+                type="button"
+                className="tree-toggle-btn"
+                aria-expanded={treeOpen}
+                aria-label={treeOpen ? dict.collapseTree : dict.expandTree}
+                onClick={() => setTreeOpen((v) => !v)}
+              >
+                <span className={`tree-chev ${treeOpen ? '' : 'collapsed'}`}>
+                  <ChevronIcon size={18} />
+                </span>
+              </button>
+              <div className="row-info">
+                <div className="row-label">
+                  <span>{dict.mainModLabel}</span>
+                  {dict.mainModLabel !== 'droid_lkm' && (
+                    <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                      droid_lkm
+                    </span>
+                  )}
+                  {activeBackends === 'native' && <span className="chip chip-ok">native</span>}
+                  {activeBackends === 'both' && <span className="chip chip-info">main&amp;native</span>}
+                  {!treeOpen && (
+                    <span className="chip chip-muted">{`${selectedSubCount}/${SUBMODULE_SPECS.length}`}</span>
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="mod-item-actions">
               {loadedBadge(snapshot.loaded)}
-              {activeBackends === 'native' && <span className="chip chip-ok">native</span>}
-              {activeBackends === 'both' && <span className="chip chip-info">main&amp;native</span>}
+              <MduiSwitch
+                checked={modules.includes('droid_lkm')}
+                disabled={busy || !available('droid_lkm')}
+                onChange={(on) => onChange(setModule(form, 'droid_lkm', on))}
+              />
             </div>
-            <div className="row-desc">{dict.mainModDesc}</div>
           </div>
-          <MduiSwitch
-            checked={modules.includes('droid_lkm')}
-            disabled={busy || !available('droid_lkm')}
-            onChange={(on) => onChange(setModule(form, 'droid_lkm', on))}
-          />
         </div>
-        <div className="row">
-          <div className="row-info">
-            <div className="row-label">
-              {dict.vendorModLabel}
-              {loadedBadge(snapshot.vendorLoaded)}
-            </div>
-            <div className="row-desc">
-              {!available('droid_lkm_vendor') ? dict.missingKo : dict.vendorModDesc}
+        <div className={`mod-tree-collapse ${treeOpen ? 'open' : ''}`} aria-hidden={!treeOpen}>
+          <div className="mod-tree-collapse-inner">
+            <div className="mod-tree-children">
+              {SUBMODULE_SPECS.map((sub) => {
+                const avail = available(sub.id) && available('droid_lkm');
+                return (
+                  <div className={`mod-tree-item ${avail ? '' : 'dim'}`} key={sub.id}>
+                    <div className="row-info">
+                      <div className="row-label">
+                        <span>{sub.label[lang]}</span>
+                        {sub.label[lang] !== sub.id && (
+                          <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                            {sub.id}
+                          </span>
+                        )}
+                      </div>
+                      {!available(sub.id) && <div className="row-desc">{dict.missingKo}</div>}
+                    </div>
+                    <div className="mod-item-actions">
+                      {loadedBadge(isModuleLoaded(snapshot, sub.id))}
+                      <MduiSwitch
+                        checked={modules.includes(sub.id)}
+                        disabled={busy || !avail}
+                        onChange={(on) => onChange(setModule(form, sub.id, on))}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
-          <MduiSwitch
-            checked={modules.includes('droid_lkm_vendor')}
-            disabled={busy || !available('droid_lkm_vendor')}
-            onChange={(on) => onChange(setModule(form, 'droid_lkm_vendor', on))}
-          />
+        </div>
+        <div className="row-desc" style={{ marginTop: '10px' }}>
+          {dict.subCascadeHint}
         </div>
       </div>
 
@@ -222,14 +269,17 @@ export function ParamsPage({
         {renderGroup(PARAMS_SCHEMA.common, formMain, effectiveMainDefs, changeParam('droid_lkm'))}
       </div>
 
-      {available('droid_lkm_vendor') && (
-        <div className="card">
+      {SUBMODULE_SPECS.filter((sub) => sub.params.length > 0 && available(sub.id) && modules.includes(sub.id)).map((sub) => (
+        <div className="card" key={sub.id}>
           <div className="card-title">
-            <span>{dict.vendorParamsTitle}</span>
+            <span>{sub.label[lang]}</span>
+            <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+              {sub.id}
+            </span>
           </div>
-          {renderGroup(PARAMS_SCHEMA.vendor, values.droid_lkm_vendor, {}, changeParam('droid_lkm_vendor'))}
+          {renderGroup(sub.params, values[sub.id], {}, changeParam(sub.id))}
         </div>
-      )}
+      ))}
 
       <details className="fold">
         <summary>

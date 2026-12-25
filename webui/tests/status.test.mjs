@@ -64,15 +64,17 @@ test('vendor stats and public proc/mqueue probes parse accurately', () => {
   const s = parseStatusOutput([
     '###PHDROID:meta###', 'mqueue_fs=1', 'mqueue_mounted=0',
     'proc_pid=1', 'proc_uid_map=0',
-    '###PHDROID:modules###', 'droid_lkm 900000 1 - Live 0',
+    '###PHDROID:modules###', 'droid_lkm 900000 2 - Live 0',
     'droid_lkm_vendor 123 0 - Live 0',
+    'droid_lkm_devtmpfs 456 1 - Live 0',
     '###PHDROID:params_droid_lkm_vendor###', 'ghost=Y',
     'ghost_stats=state=active route=slot recovered=3 sentinel=10000000000000001',
     'ddl_stats=state=absent route=none bounds_skips=0'
   ].join('\r\n'));
   assert.equal(s.loaded, true);
   assert.equal(s.vendorLoaded, true);
-  assert.deepEqual(s.refs, { droid_lkm: 1, droid_lkm_vendor: 0 });
+  assert.equal(s.devtmpfsLoaded, true);
+  assert.deepEqual(s.refs, { droid_lkm: 2, droid_lkm_vendor: 0, droid_lkm_devtmpfs: 1 });
   assert.deepEqual(s.meta.procEntries, { pid: true, uid_map: false });
   assert.equal(s.meta.mqueueFs, true);
   assert.equal(s.meta.mqueueMounted, false);

@@ -4,7 +4,7 @@
  */
 
 import { PARAMS_SCHEMA } from '../i18n.ts';
-import type { ExtraParam, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
+import type { ExtraParam, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot, SubModuleName } from '../types';
 import { effectiveMainDefaults, harmonizeMainParams } from '../variants/flavor.ts';
 import {
   hasKo,
@@ -21,12 +21,30 @@ export interface ConfigForm {
   cleared?: ModuleName[];
 }
 
+export const SUB_MODULES: SubModuleName[] = [
+  'droid_lkm_vendor',
+  'droid_lkm_devtmpfs'
+];
+
+export function canonicalizeModules(modules: string[]): string[] {
+  const ordered: string[] = [];
+  for (const mod of MODULES) {
+    if (modules.includes(mod)) ordered.push(mod);
+  }
+  for (const mod of modules) {
+    if (!ordered.includes(mod)) ordered.push(mod);
+  }
+  return ordered;
+}
+
 export function isModuleLoaded(snap: StatusSnapshot, mod: ModuleName): boolean {
   switch (mod) {
     case 'droid_lkm':
       return snap.loaded;
     case 'droid_lkm_vendor':
       return snap.vendorLoaded;
+    case 'droid_lkm_devtmpfs':
+      return snap.devtmpfsLoaded;
   }
 }
 
@@ -50,7 +68,8 @@ export function unloadedSelectedModules(
 
 const MODULE_SPECS: Record<ModuleName, ParamSpec[]> = {
   droid_lkm: [...PARAMS_SCHEMA.common, ...PARAMS_SCHEMA.diag],
-  droid_lkm_vendor: PARAMS_SCHEMA.vendor
+  droid_lkm_vendor: PARAMS_SCHEMA.vendor,
+  droid_lkm_devtmpfs: []
 };
 
 export function extraParamError(extras: ExtraParam[]): 'whitespace' | 'duplicate-known' | null {
@@ -68,7 +87,7 @@ function paramTokens(mod: ModuleName, text: string) {
     const eq = raw.indexOf('=');
     const key = eq < 0 ? raw : raw.slice(0, eq);
     const spec = MODULE_SPECS[mod].find((s) => s.key === key);
-    // The kernel treats bare bool parameters as true. Other bare flags stay opaque.
+    // bare bool params mean true other bare flags stay opaque
     const val = eq >= 0 ? raw.slice(eq + 1) : spec?.type === 'bool' ? '1' : undefined;
     return { raw, key, spec, val };
   });
@@ -89,7 +108,8 @@ function defaults(schema: ParamSpec[]) {
 function defaultValues(backends: PidBackendMask): Record<ModuleName, Record<string, string>> {
   return {
     droid_lkm: effectiveMainDefaults(backends),
-    droid_lkm_vendor: defaults(PARAMS_SCHEMA.vendor)
+    droid_lkm_vendor: defaults(PARAMS_SCHEMA.vendor),
+    droid_lkm_devtmpfs: {}
   };
 }
 
@@ -111,12 +131,18 @@ export function readForm(snap: StatusSnapshot, backends: PidBackendMask): Config
 
 export function setModule(form: ConfigForm, mod: ModuleName, on: boolean): ConfigForm {
   if (on === form.modules.includes(mod)) return form;
-  const modules = form.modules.filter((m) => m !== mod);
-  if (on) {
-    if (mod === 'droid_lkm') modules.unshift(mod);
-    else modules.push(mod);
+  let modules = form.modules.filter((m) => m !== mod);
+  if (mod === 'droid_lkm') {
+    if (on) {
+      modules.unshift('droid_lkm');
+    } else {
+      modules = modules.filter((m) => !SUB_MODULES.includes(m as SubModuleName));
+    }
+  } else if (on) {
+    if (!modules.includes('droid_lkm')) modules.unshift('droid_lkm');
+    modules.push(mod);
   }
-  return { ...form, modules };
+  return { ...form, modules: canonicalizeModules(modules) };
 }
 
 export function resetForm(snap: StatusSnapshot, form: ConfigForm, backends: PidBackendMask): ConfigForm {
@@ -128,8 +154,7 @@ export function resetForm(snap: StatusSnapshot, form: ConfigForm, backends: PidB
   return { ...form, modules: [...modules, ...other], values, extras, cleared: modules };
 }
 
-// service.sh reads the last assignment. Keep unrelated lines (including comments)
-// and inactive module parameters intact, including when only confirming the KMI.
+// service.sh uses the last assignment keep unrelated lines intact
 function replaceLine(text: string, key: string, value: string) {
   const lines = text ? text.split(/\r?\n/) : [];
   const prefix = key + '=';
@@ -161,8 +186,7 @@ export function serializeForm(snap: StatusSnapshot, form: ConfigForm, backends: 
     text = replaceLine(text, 'modules', form.modules.join(' '));
   }
 
-  // Patch only edited tokens. A schema-based rewrite would lose explicit
-  // defaults, bare flags, future keys and even whole third-party modules.
+  // patch edited tokens only to preserve opaque flags and unknown keys
   for (const mod of MODULES) {
     const values = form.values[mod];
     const tokens = paramTokens(mod, saved[mod]);
