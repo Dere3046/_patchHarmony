@@ -39,4 +39,4 @@ module_init(droid_lkm_xt_mod_init);
 module_exit(droid_lkm_xt_mod_exit);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("standalone ported xt matches backed by droid_lkm_misc");
+MODULE_DESCRIPTION("standalone ported netfilter/xt extensions backed by droid_lkm_misc");

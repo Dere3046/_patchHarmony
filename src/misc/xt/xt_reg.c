@@ -440,6 +440,8 @@ extern int droid_lkm_misc_xt_HMARK_init(void);
 extern void droid_lkm_misc_xt_HMARK_exit(void);
 extern int droid_lkm_misc_xt_ipcomp_init(void);
 extern void droid_lkm_misc_xt_ipcomp_exit(void);
+extern int droid_lkm_misc_xt_ip6nat_init(void);
+extern void droid_lkm_misc_xt_ip6nat_exit(void);
 extern int droid_lkm_misc_xt_iprange_init(void);
 extern void droid_lkm_misc_xt_iprange_exit(void);
 extern int droid_lkm_misc_xt_l2tp_init(void);
@@ -566,6 +568,8 @@ static const struct droid_lkm_misc_xt_item droid_lkm_misc_xt_items[] = {
 	  droid_lkm_misc_xt_HMARK_init, droid_lkm_misc_xt_HMARK_exit },
 	{ "ipcomp", NULL,
 	  droid_lkm_misc_xt_ipcomp_init, droid_lkm_misc_xt_ipcomp_exit },
+	{ "ip6nat", NULL,
+	  droid_lkm_misc_xt_ip6nat_init, droid_lkm_misc_xt_ip6nat_exit },
 	{ "iprange",
 	  XT_NATIVE(CONFIG_NETFILTER_XT_MATCH_IPRANGE, "iprange"),
 	  droid_lkm_misc_xt_iprange_init, droid_lkm_misc_xt_iprange_exit },

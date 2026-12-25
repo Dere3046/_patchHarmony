@@ -85,6 +85,7 @@ droid_lkm_xt-y := src/misc/xt/xt_mod.o \
 	src/misc/xt/xt_esp.o \
 	src/misc/xt/xt_hl.o \
 	src/misc/xt/xt_ipcomp.o \
+	src/misc/xt/xt_ip6nat.o \
 	src/misc/xt/xt_iprange.o \
 	src/misc/xt/xt_l2tp.o \
 	src/misc/xt/xt_length.o \
