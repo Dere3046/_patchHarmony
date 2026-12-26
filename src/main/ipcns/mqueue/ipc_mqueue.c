@@ -951,26 +951,18 @@ static __nocfi noinline struct dentry *droid_lkm_mq_lookup(struct dentry *base,
 	};
 	struct dentry *d;
 
-	static struct dentry *(*alloc)(struct dentry *, const struct qstr *);
-	static struct dentry *(*lookup)(const struct dentry *,
-					const struct qstr *);
-
-	if (!alloc)
-		alloc = (void *)droid_lkm_sym("d_alloc");
-	if (!alloc)
+	if (!droid_lkm_ks.d_alloc)
 		return ERR_PTR(-ENOSYS);
 
-	if (!lookup)
-		lookup = (void *)droid_lkm_sym("d_lookup");
 	/* an existing queue already has a positive dentry */
-	if (lookup) {
-		d = lookup(base, &q);
+	if (droid_lkm_ks.d_lookup) {
+		d = droid_lkm_ks.d_lookup(base, &q);
 		if (d)
 			return d;
 	}
 
 	/* d_alloc is not exported on 6.18 */
-	d = alloc(base, &q);
+	d = droid_lkm_ks.d_alloc(base, &q);
 	if (!d)
 		return ERR_PTR(-ENOMEM);
 

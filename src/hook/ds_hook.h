@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (C) 2026 Dere3046
+ * Copyright (C) 2026 dere3046
  */
 
 #ifndef DS_HOOK_H
@@ -81,6 +81,9 @@ int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,
 int ds_hook_install_kprobe_guard(struct ds_hook *h, const char *sym,
 				  const char *wrap, enum ds_hook_guard guard,
 				  void **orig);
+int ds_hook_install_kprobe_guard_owner(struct ds_hook *h, struct module *owner,
+				       const char *sym, const char *wrap,
+				       enum ds_hook_guard guard, void **orig);
 int ds_hook_install_slot(struct ds_hook *h, void **slot, const void *repl,
 			 const char *sym, const char *wrap, void **orig);
 int ds_hook_install_slot_guard(struct ds_hook *h, void **slot, const void *repl,
@@ -137,7 +140,7 @@ static inline void ds_hook_leave(struct ds_hook *h)
 }
 
 /*
- * returns true only when a new task-guard mark was inserted; pair with
+ * returns true only when a new task-guard mark was inserted, pair with
  * ds_hook_leave() only when it returns true
  */
 bool ds_hook_enter(struct ds_hook *h);

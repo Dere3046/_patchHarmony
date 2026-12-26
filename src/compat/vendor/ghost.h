@@ -2,6 +2,7 @@
 /*
  * Copyright (C) 2026 dere3046
  */
+
 #ifndef DROID_LKM_GHOST_H
 #define DROID_LKM_GHOST_H
 

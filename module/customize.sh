@@ -75,7 +75,7 @@ detect_modules() {
     local mods=""
     local f name
 
-    for name in droid_lkm droid_lkm_vendor; do
+    for name in droid_lkm droid_lkm_vendor droid_lkm_devtmpfs; do
         [ -f "$dir/$name.ko" ] && mods="${mods:+$mods }$name"
     done
     for f in "$dir"/*.ko; do

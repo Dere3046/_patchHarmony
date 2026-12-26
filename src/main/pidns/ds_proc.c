@@ -93,7 +93,7 @@ static enum droid_lkm_ns_kind droid_lkm_ns_name_kind(const char *name, unsigned 
 
 /*
  * Extension point for namespace kinds owned by an optional module. The list is
- * short and is written only at load and unload time.
+ * short and is written only at load and unload time
  */
 #define DROID_LKM_NS_KIND_MAX 4
 
@@ -198,7 +198,6 @@ DROID_LKM_ENTRY int droid_lkm_ns_kind_register(const struct droid_lkm_ns_kind_re
 	mutex_unlock(&droid_lkm_ns_kinds_lock);
 	return -ENOSPC;
 }
-EXPORT_SYMBOL_GPL(droid_lkm_ns_kind_register);
 
 DROID_LKM_ENTRY void droid_lkm_ns_kind_unregister(const struct droid_lkm_ns_kind_reg *kind)
 {
@@ -220,7 +219,6 @@ DROID_LKM_ENTRY void droid_lkm_ns_kind_unregister(const struct droid_lkm_ns_kind
 	if (removed)
 		synchronize_rcu();
 }
-EXPORT_SYMBOL_GPL(droid_lkm_ns_kind_unregister);
 
 static __nocfi struct dentry *droid_lkm_ns_kind_lookup(struct dentry *dentry,
 						  struct task_struct *task,
@@ -346,12 +344,9 @@ int droid_lkm_proc_init(void)
 {
 	int ret;
 
-	droid_lkm_ns_dir_iops =
-		(struct inode_operations *)droid_lkm_sym("proc_ns_dir_inode_operations");
-	droid_lkm_pid_dop =
-		(const struct dentry_operations *)droid_lkm_sym("pid_dentry_operations");
-	droid_lkm_proc_pid_make_inode =
-		(typeof(droid_lkm_proc_pid_make_inode))droid_lkm_sym("proc_pid_make_inode");
+	droid_lkm_ns_dir_iops = droid_lkm_ks.proc_ns_dir_inode_operations;
+	droid_lkm_pid_dop = droid_lkm_ks.pid_dentry_operations;
+	droid_lkm_proc_pid_make_inode = droid_lkm_ks.proc_pid_make_inode;
 
 	if (!droid_lkm_ns_dir_iops || !droid_lkm_proc_pid_make_inode) {
 		droid_lkm_err("proc symbols missing\n");

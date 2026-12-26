@@ -45,6 +45,9 @@ static const struct ds_compat_sym droid_lkm_syms[] = {
 #else
 	{ "__fdget", (void **)&droid_lkm_ks.__fdget_fn },
 #endif
+#ifdef CONFIG_COMPAT
+	{ "get_compat_sigevent", (void **)&droid_lkm_ks.get_compat_sigevent },
+#endif
 #ifdef CONFIG_TRACING
 	{ "__tracepoint_mmap_lock_start_locking", (void **)&droid_lkm_ks.tp_mmap_lock_start },
 	{ "__tracepoint_mmap_lock_acquire_returned", (void **)&droid_lkm_ks.tp_mmap_lock_ret },
@@ -74,6 +77,11 @@ struct user_namespace *droid_lkm_current_user_ns(void)
 #else
 	return droid_lkm_ks.init_user_ns;
 #endif
+}
+
+unsigned long __nocfi droid_lkm_ksym_lookup(const char *name)
+{
+	return droid_lkm_sym(name);
 }
 
 __nocfi noinline int droid_lkm_ksym_init(void)

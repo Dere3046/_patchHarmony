@@ -27,7 +27,7 @@ detect_modules() {
     local mods=""
     local f name
 
-    for name in droid_lkm droid_lkm_vendor; do
+    for name in droid_lkm droid_lkm_vendor droid_lkm_devtmpfs droid_lkm_misc droid_lkm_xt droid_lkm_userns; do
         for f in "$MODDIR"/bin/*/"$name.ko"; do
             if [ -f "$f" ]; then
                 mods="${mods:+$mods }$name"
@@ -47,9 +47,40 @@ detect_modules() {
 
 is_optional_mod() {
     case "$1" in
-        droid_lkm_vendor) return 0 ;;
+        droid_lkm_vendor|droid_lkm_devtmpfs|droid_lkm_misc|droid_lkm_xt|droid_lkm_userns) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+is_sub_mod() {
+    case "$1" in
+        droid_lkm_vendor|droid_lkm_devtmpfs|droid_lkm_misc) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_misc_sub_mod() {
+    case "$1" in
+        droid_lkm_xt|droid_lkm_userns) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+order_modules() {
+    local raw=$1
+    local out="" m
+    for m in droid_lkm droid_lkm_vendor droid_lkm_devtmpfs droid_lkm_misc droid_lkm_xt droid_lkm_userns; do
+        case " $raw " in
+            *" $m "*) out="${out:+$out }$m" ;;
+        esac
+    done
+    for m in $raw; do
+        case " $out " in
+            *" $m "*) continue ;;
+        esac
+        out="${out:+$out }$m"
+    done
+    printf '%s\n' "$out"
 }
 
 has_modules() {
@@ -164,11 +195,21 @@ install_with_conf() {
     local skipped=0
 
     cfg_kmi=$(conf_get kmi "$cfg")
-    for m in $(conf_get modules "$cfg"); do
+    for m in $(order_modules "$(conf_get modules "$cfg")"); do
         if is_loaded "$m"; then
             log "[$mode] skip $m already loaded"
             skipped=$((skipped + 1))
             continue
+        fi
+        if is_sub_mod "$m" && ! is_loaded droid_lkm; then
+            log "[$mode] $m requires droid_lkm loaded first"
+            printf '%s requires droid_lkm loaded first\n' "$m" >&2
+            return 1
+        fi
+        if is_misc_sub_mod "$m" && ! is_loaded droid_lkm_misc; then
+            log "[$mode] $m requires droid_lkm_misc loaded first"
+            printf '%s requires droid_lkm_misc loaded first\n' "$m" >&2
+            return 1
         fi
         ko=$(find_ko "$m" "$cfg_kmi")
         rc=$?

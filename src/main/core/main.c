@@ -14,6 +14,7 @@
 #include "ds.h"
 #include "ds_caps.h"
 #include "ds_features.h"
+#include "ds_host.h"
 #include "ds_ti.h"
 #include "ds_ipcns.h"
 #include "ds_ipc_compat.h"
@@ -75,7 +76,7 @@ static void droid_lkm_probe_symbols(void)
 
 	for (i = 0; i < ARRAY_SIZE(droid_lkm_probe_syms); i++)
 		droid_lkm_dbg("sym %-30s = 0x%lx\n", droid_lkm_probe_syms[i],
-			droid_lkm_sym(droid_lkm_probe_syms[i]));
+			droid_lkm_ksym_lookup(droid_lkm_probe_syms[i]));
 }
 
 static void droid_lkm_mqueue_fs_teardown(void)
@@ -88,7 +89,7 @@ static void droid_lkm_mqueue_fs_teardown(void)
 
 static unsigned long __nocfi droid_lkm_hk_resolve(const char *name)
 {
-	return droid_lkm_sym(name);
+	return droid_lkm_ksym_lookup(name);
 }
 
 /*
@@ -212,6 +213,7 @@ static int __init droid_lkm_init(void)
 		goto err_slot;
 	}
 
+	ds_host_init();
 	droid_lkm_ready = true;
 	droid_lkm_info("ready\n");
 	return 0;
@@ -239,6 +241,7 @@ err_layout:
 
 static void __exit droid_lkm_exit(void)
 {
+	ds_host_shutdown();
 	droid_lkm_ready = false;
 
 	if (droid_lkm_pidns_busy() || droid_lkm_ipcns_busy())

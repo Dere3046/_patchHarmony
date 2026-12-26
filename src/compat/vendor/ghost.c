@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (C) 2026 Dere3046
+ * Copyright (C) 2026 dere3046
  */
 
 #include <linux/atomic.h>
@@ -20,13 +20,9 @@
 #include <linux/compiler.h>
 #include <linux/mm.h>
 
-#include "core.h"
-#include "ds_compat.h"
-#include "ds_hook.h"
+#include "ds_client.h"
 #include "ghost.h"
 #include "vendor_syms.h"
-#include "hk.h"
-#include "hk_api.h"
 #include "hk_insn.h"
 
 /* 6.18 builds with -Wmissing-prototypes */
@@ -56,7 +52,7 @@ MODULE_PARM_DESC(ghost_match, "caller module name prefix, * matches all, default
 
 static typeof(&find_task_by_vpid) dlc_ftbv_orig;
 static typeof(&__module_address) dlc_module_address;
-static struct ds_hook dlc_ftbv_hook;
+static struct ds_host_hook dlc_ftbv_hook;
 static struct task_struct *dlc_ghost_task;
 static bool dlc_ghost_ready;
 static atomic64_t dlc_ghost_recovered = ATOMIC64_INIT(0);
@@ -66,7 +62,7 @@ DROID_LKM_ENTRY int dlc_ghost_stats_get(char *buf, const struct kernel_param *kp
 {
 	bool active = READ_ONCE(dlc_ghost_ready) && READ_ONCE(dlc_ftbv_hook.live);
 	const char *state = !dlc_ghost_enable ? "off" : active ? "active" : "inactive";
-	const char *route = active ? ds_hook_route_name(READ_ONCE(dlc_ftbv_hook.route)) : "none";
+	const char *route = active ? ds_client_hook_route_name(READ_ONCE(dlc_ftbv_hook.route)) : "none";
 
 	return scnprintf(buf, PAGE_SIZE, "state=%s route=%s recovered=%lld sentinel=%lld\n",
 			 state, route, (long long)atomic64_read(&dlc_ghost_recovered),
@@ -149,13 +145,13 @@ dlc_ftbv_handle(pid_t vnr, unsigned long ret_ip)
 	struct task_struct *ghost;
 	bool is_vendor = false;
 
-	orig = ds_hook_call_orig(&dlc_ftbv_hook, dlc_ftbv_orig);
+	orig = ds_client_hook_call_orig(&dlc_ftbv_hook, dlc_ftbv_orig);
 	if (likely(orig)) {
 		task = orig(vnr);
 	}
 
 	/* Always clean up hook guard state, even in the race-window where orig is NULL */
-	ds_hook_leave(&dlc_ftbv_hook);
+	ds_client_hook_leave(&dlc_ftbv_hook);
 
 	if (likely(task)) {
 		return task;
@@ -175,7 +171,7 @@ dlc_ftbv_handle(pid_t vnr, unsigned long ret_ip)
 	 * Guard 1 (Container isolation / prevent Namespace Escape):
 	 * Caller must be verified as an authorized vendor module before
 	 * any cross-namespace fallback is permitted. Non-vendor callers
-	 * maintain standard isolation and receive native NULL.
+	 * maintain standard isolation and receive native NULL
 	 */
 	is_vendor = dlc_ghost_is_vendor(ret_ip);
 	if (!is_vendor) {
@@ -186,7 +182,7 @@ dlc_ftbv_handle(pid_t vnr, unsigned long ret_ip)
 	 * Guard 2 (Root cause self-healing for vendor PID mismatches):
 	 * Vendor drivers often supply host init_pid_ns TGIDs. In container
 	 * child namespaces, find_task_by_vpid misses. Fall back to init_pid_ns
-	 * under rcu_read_lock to retrieve the real task_struct.
+	 * under rcu_read_lock to retrieve the real task_struct
 	 */
 	if (dlc_vendor_syms.find_task_by_pid_ns && dlc_vendor_syms.init_pid_ns &&
 	    dlc_vendor_syms.task_active_pid_ns) {
@@ -207,8 +203,8 @@ dlc_ftbv_handle(pid_t vnr, unsigned long ret_ip)
 
 	/*
 	 * Guard 3 (Airbag fallback: Ghost Task Sentinel):
-	 * Task is dead or in !orig microsecond race window; hand out
-	 * sentinel to avert vendor driver null dereference panic.
+	 * Task is dead or in orig microsecond race window, hand out
+	 * sentinel to avert vendor driver null dereference panic
 	 */
 	if (atomic64_inc_return(&dlc_ghost_sentinel) <= DLC_GHOST_LOG_MAX) {
 		pr_info("[I] [droid_lkm_vendor] ghost: pid=%d caller=%pS -> %s (orig=%s)\n",
@@ -294,7 +290,7 @@ static u32 dlc_ghost_size;
 // a build offset would write pid or comm into whatever the kernel keeps there
 static int dlc_ghost_layout(void)
 {
-	if (!ds_compat_layout_init(&dlc_ghost_layout_table))
+	if (!ds_client_layout_init(&dlc_ghost_layout_table))
 		return -ENODATA;
 
 	dlc_ghost_size = dlc_ghost_types[0].live;
@@ -365,7 +361,7 @@ static int dlc_ghost_build(void)
 
 	/*
 	 * an empty list head in init_task points at itself, so every one of them
-	 * can be repointed at this copy without knowing the member names; tasks
+	 * can be repointed at this copy without knowing the member names, tasks
 	 * is linked into the live task list, not self linked, and is reset below
 	 */
 	for (i = 0; i + sizeof(struct list_head) <= copy;
@@ -383,7 +379,7 @@ static int dlc_ghost_build(void)
 	strscpy(dlc_ghost_at(ghost, DLC_GHOST_F_COMM), DLC_GHOST_TASK_COMM,
 		TASK_COMM_LEN);
 	/*
-	 * vendors index PID_MAX_DEFAULT sized arrays by p->pid; init_task's
+	 * vendors index PID_MAX_DEFAULT sized arrays by p->pid, init_task's
 	 * thread_pid is init_struct_pid nr 0 so the vnr helpers agree
 	 */
 	*(pid_t *)dlc_ghost_at(ghost, DLC_GHOST_F_PID) = 0;
@@ -425,15 +421,12 @@ static void dlc_ghost_prewarm(void)
 {
 	unsigned long sym_addr;
 
-	/*
-	 * Cross-device fallback chain:
-	 * Try known midas hook target symbols in descending specificity.
-	 */
-	sym_addr = ds_compat_sym("update_or_create_entry_locked");
+	/* cross-device fallback chain ordered by specificity */
+	sym_addr = dlc_vendor_syms.update_or_create_entry_locked;
 	if (!sym_addr)
-		sym_addr = ds_compat_sym("update_entry_locked");
+		sym_addr = dlc_vendor_syms.update_entry_locked;
 	if (!sym_addr)
-		sym_addr = ds_compat_sym("midas_record_task_times");
+		sym_addr = dlc_vendor_syms.midas_record_task_times;
 
 	if (sym_addr) {
 		WRITE_ONCE(dlc_midas_page, sym_addr & PAGE_MASK);
@@ -459,7 +452,7 @@ static unsigned long dlc_ghost_plt_target(unsigned long stub)
 	if (hk_insn_is_b(insn[0])) {
 		return (unsigned long)((s64)stub + hk_insn_decode_imm26(insn[0]));
 	}
-	/* ADRP X16, imm; ADD X16, X16, #imm12; BR X16 */
+	/* ADRP X16, imm, ADD X16, X16, #imm12, BR X16 */
 	if ((insn[0] & 0x9F00001Fu) == 0x90000010u &&
 	    (insn[1] & 0xFFC003FFu) == 0x91000210u &&
 	    insn[2] == HK_INSN_BR_X16) {
@@ -476,7 +469,7 @@ static unsigned long dlc_ghost_plt_target(unsigned long stub)
 		base = (u64)(((s64)stub & ~0xFFFLL) + page_off);
 		return (unsigned long)(base + add_imm);
 	}
-	/* MOVZ X16, imm0; MOVK X16, imm16, lsl 16; MOVK X16, imm32, lsl 32; BR X16 */
+	/* MOVZ X16, imm0, MOVK X16, imm16, lsl 16, MOVK X16, imm32, lsl 32, BR X16 */
 	if ((insn[0] & 0xFFE0001Fu) == 0xD2800010u &&
 	    (insn[1] & 0xFFE0001Fu) == 0xF2A00010u &&
 	    (insn[2] & 0xFFE0001Fu) == 0xF2C00010u &&
@@ -509,27 +502,27 @@ static int dlc_ghost_patch_site(unsigned long site, u32 orig_insn, bool is_bl)
 			(u32)(dst >> 32),
 		};
 
-		near_stub = hk_exec_alloc_near(sizeof(stub), site);
+		near_stub = ds_client_hk_exec_alloc_near(sizeof(stub), site);
 		if (!near_stub) {
 			return -ENOMEM;
 		}
-		ret = hk_write_kernel(near_stub, stub, sizeof(stub));
+		ret = ds_client_hk_write_kernel(near_stub, stub, sizeof(stub));
 		if (ret) {
-			hk_exec_free(near_stub, sizeof(stub));
+			ds_client_hk_exec_free(near_stub, sizeof(stub));
 			return ret;
 		}
 		diff = (s64)(unsigned long)near_stub - (s64)site;
 		if (diff < HK_INSN_B_DISP_MIN || diff > HK_INSN_B_DISP_MAX) {
-			hk_exec_free(near_stub, sizeof(stub));
+			ds_client_hk_exec_free(near_stub, sizeof(stub));
 			return -ERANGE;
 		}
 	}
 	new_insn = (is_bl ? HK_INSN_BL_VAL : HK_INSN_B_VAL) |
 		   (((u32)(diff >> 2)) & HK_INSN_B_IMM_MASK);
-	ret = hk_write_kernel((void *)site, &new_insn, sizeof(new_insn));
+	ret = ds_client_hk_write_kernel((void *)site, &new_insn, sizeof(new_insn));
 	if (ret) {
 		if (near_stub) {
-			hk_exec_free(near_stub, 16);
+			ds_client_hk_exec_free(near_stub, 16);
 		}
 		return ret;
 	}
@@ -543,15 +536,21 @@ static int dlc_ghost_patch_site(unsigned long site, u32 orig_insn, bool is_bl)
 static void dlc_ghost_patch_midas(unsigned long ftbv_addr,
 				  unsigned long ftbv_jt)
 {
-	static const char *const midas_syms[] = {
-		"update_or_create_entry_locked",
-		"update_entry_locked",
-		"midas_record_task_times",
+	const struct {
+		const char *name;
+		unsigned long addr;
+	} midas_syms[] = {
+		{ "update_or_create_entry_locked",
+		  dlc_vendor_syms.update_or_create_entry_locked },
+		{ "update_entry_locked",
+		  dlc_vendor_syms.update_entry_locked },
+		{ "midas_record_task_times",
+		  dlc_vendor_syms.midas_record_task_times },
 	};
 	unsigned int s;
 
 	for (s = 0; s < ARRAY_SIZE(midas_syms); s++) {
-		unsigned long fn = ds_compat_sym(midas_syms[s]);
+		unsigned long fn = midas_syms[s].addr;
 		bool ret_seen = false;
 		unsigned int i;
 
@@ -589,7 +588,7 @@ static void dlc_ghost_patch_midas(unsigned long ftbv_addr,
 			if (!dlc_ghost_patch_site(pc, insn,
 						  hk_insn_is_bl(insn))) {
 				pr_info("[I] [droid_lkm_vendor] ghost: patched %s+0x%x direct call\n",
-					midas_syms[s], i * 4);
+					midas_syms[s].name, i * 4);
 			}
 		}
 	}
@@ -602,14 +601,14 @@ static void dlc_ghost_unpatch_midas(void)
 	for (i = 0; i < dlc_midas_site_cnt; i++) {
 		struct dlc_midas_site *st = &dlc_midas_sites[i];
 
-		(void)hk_write_kernel((void *)st->addr, &st->orig_insn,
-				      sizeof(st->orig_insn));
+		(void)ds_client_hk_write_kernel((void *)st->addr, &st->orig_insn,
+						sizeof(st->orig_insn));
 	}
 	if (dlc_midas_site_cnt) {
 		synchronize_rcu();
 		for (i = 0; i < dlc_midas_site_cnt; i++) {
 			if (dlc_midas_sites[i].near_stub) {
-				hk_exec_free(dlc_midas_sites[i].near_stub, 16);
+				ds_client_hk_exec_free(dlc_midas_sites[i].near_stub, 16);
 			}
 		}
 		dlc_midas_site_cnt = 0;
@@ -619,7 +618,7 @@ static void dlc_ghost_unpatch_midas(void)
 void dlc_ghost_exit(void)
 {
 	dlc_ghost_unpatch_midas();
-	if (dlc_ftbv_hook.live && ds_hook_remove(&dlc_ftbv_hook)) {
+	if (dlc_ftbv_hook.live && ds_client_hook_remove(&dlc_ftbv_hook)) {
 		pr_warn("[W] [droid_lkm_vendor] ghost: hook removal failed, retaining sentinel\n");
 		return;
 	}
@@ -658,40 +657,40 @@ int dlc_ghost_init(void)
 	 * the patched entry. keep the entry intact and use the caller guard on
 	 * the kprobe route for that shape
 	 */
-	if (!hk_inspect("find_task_by_vpid", 0, HK_INSPECT_F_INLINE, &info) &&
+	if (!ds_client_hk_inspect("find_task_by_vpid", 0, HK_INSPECT_F_INLINE, &info) &&
 	    info.addr && info.inline_state != HK_INLINE_PLAIN &&
 	    info.inline_state != HK_INLINE_BRANCHED &&
-	    !ds_hook_nosafe_enabled()) {
+	    !ds_client_hook_nosafe_enabled()) {
 		pr_warn("[W] [droid_lkm_vendor] ghost: find_task_by_vpid entry state %d (%s) target 0x%lx, trying the kprobe route\n",
 			info.inline_state,
 			info.inline_reason ? info.inline_reason : "?",
 			info.target);
-		ret = ds_hook_install_kprobe_guard(&dlc_ftbv_hook,
-						   "find_task_by_vpid",
-						   "dlc_ftbv_wrap",
-						   DS_HOOK_GUARD_CALLER,
-						   (void **)&dlc_ftbv_orig);
+		ret = ds_client_hook_install_kprobe_guard(&dlc_ftbv_hook,
+							  "find_task_by_vpid",
+							  "dlc_ftbv_wrap",
+							  DS_HOOK_GUARD_CALLER,
+							  (void **)&dlc_ftbv_orig);
 	} else {
-		ret = ds_hook_install_guard_flags(&dlc_ftbv_hook,
-						  "find_task_by_vpid",
-						  "dlc_ftbv_wrap",
-						  DS_HOOK_GUARD_CALLER,
-						  DS_HOOK_F_ALLOW_PAC,
-						  (void **)&dlc_ftbv_orig);
+		ret = ds_client_hook_install_guard_flags(&dlc_ftbv_hook,
+							 "find_task_by_vpid",
+							 "dlc_ftbv_wrap",
+							 DS_HOOK_GUARD_CALLER,
+							 DS_HOOK_F_ALLOW_PAC,
+							 (void **)&dlc_ftbv_orig);
 	}
 	if (ret) {
 		pr_err("[E] [droid_lkm_vendor] ghost: hook find_task_by_vpid failed %d\n", ret);
 		goto err_free_task;
 	}
 	if (dlc_ftbv_hook.route != DS_HOOK_TEXT) {
-		ftbv_addr = ds_compat_sym("find_task_by_vpid");
-		ftbv_jt = ds_compat_sym("find_task_by_vpid.cfi_jt");
+		ftbv_addr = dlc_vendor_syms.find_task_by_vpid;
+		ftbv_jt = dlc_vendor_syms.find_task_by_vpid_cfi_jt;
 		if (ftbv_addr) {
 			dlc_ghost_patch_midas(ftbv_addr, ftbv_jt);
 		}
 	}
 	pr_info("[I] [droid_lkm_vendor] ghost: find_task_by_vpid hooked on %s, match=%s\n",
-		ds_hook_route_name(dlc_ftbv_hook.route),
+		ds_client_hook_route_name(dlc_ftbv_hook.route),
 		dlc_ghost_match ? dlc_ghost_match : "");
 	return 0;
 

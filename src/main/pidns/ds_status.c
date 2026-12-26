@@ -249,11 +249,11 @@ int droid_lkm_status_init(void)
 		return 0;
 	}
 
-	droid_lkm_seq_puts_fn = (void *)droid_lkm_sym("__seq_puts");
-	droid_lkm_seq_write_fn = (void *)droid_lkm_sym("seq_write");
-	droid_lkm_seq_putc_fn = (void *)droid_lkm_sym("seq_putc");
-	droid_lkm_seq_dec_fn = (void *)droid_lkm_sym("seq_put_decimal_ull");
-	droid_lkm_task_nr_ns_fn = (void *)droid_lkm_sym("__task_pid_nr_ns");
+	droid_lkm_seq_puts_fn = droid_lkm_ks.__seq_puts;
+	droid_lkm_seq_write_fn = droid_lkm_ks.seq_write;
+	droid_lkm_seq_putc_fn = droid_lkm_ks.seq_putc;
+	droid_lkm_seq_dec_fn = droid_lkm_ks.seq_put_decimal_ull;
+	droid_lkm_task_nr_ns_fn = droid_lkm_ks.__task_pid_nr_ns;
 
 	if ((!droid_lkm_seq_puts_fn && !droid_lkm_seq_write_fn) ||
 	    !droid_lkm_seq_putc_fn || !droid_lkm_seq_dec_fn ||

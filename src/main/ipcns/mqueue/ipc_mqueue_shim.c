@@ -283,9 +283,9 @@ module_param_named(mqueue, droid_lkm_mqueue_enabled, bool, 0444);
 MODULE_PARM_DESC(mqueue,
 	"ported POSIX mqueue (mqueuefs plus the 6 syscall slots), default 1");
 
-#define DROID_LKM_MQ_RESOLVE(_p, _name)                                        \
+#define DROID_LKM_MQ_RESOLVE(_p, _field, _name)                                \
 	do {                                                                   \
-		(_p) = (typeof(_p))droid_lkm_sym(_name);                       \
+		(_p) = droid_lkm_ks._field;                                    \
 		if (!(_p)) {                                                   \
 			droid_lkm_warn("mqueue shim: %s not found\n", _name);  \
 			missing++;                                             \
@@ -438,12 +438,9 @@ int droid_lkm_mqueue_shim_init(void)
 	droid_lkm_info("POSIX mqueue: %s, installing the module port\n",
 		       droid_lkm_caps.posix_mqueue.reason);
 
-	droid_lkm_p_getname_uflags =
-		(typeof(droid_lkm_p_getname_uflags))
-		droid_lkm_sym("getname_uflags");
+	droid_lkm_p_getname_uflags = droid_lkm_ks.getname_uflags;
 	if (!droid_lkm_p_getname_uflags)
-		droid_lkm_p_getname =
-			(typeof(droid_lkm_p_getname))droid_lkm_sym("getname");
+		droid_lkm_p_getname = droid_lkm_ks.getname;
 	droid_lkm_info("mqueue shim: getname_uflags=%px getname=%px\n",
 		       (void *)droid_lkm_p_getname_uflags,
 		       (void *)droid_lkm_p_getname);
@@ -451,17 +448,19 @@ int droid_lkm_mqueue_shim_init(void)
 		droid_lkm_warn("mqueue shim: %s not found\n", "getname");
 		missing++;
 	}
-	DROID_LKM_MQ_RESOLVE(droid_lkm_p_putname, "putname");
-	DROID_LKM_MQ_RESOLVE(droid_lkm_p_get_next_ino, "get_next_ino");
-	DROID_LKM_MQ_RESOLVE(droid_lkm_p_vfs_mkobj, "vfs_mkobj");
+	DROID_LKM_MQ_RESOLVE(droid_lkm_p_putname, putname, "putname");
+	DROID_LKM_MQ_RESOLVE(droid_lkm_p_get_next_ino, get_next_ino,
+			     "get_next_ino");
+	DROID_LKM_MQ_RESOLVE(droid_lkm_p_vfs_mkobj, vfs_mkobj, "vfs_mkobj");
 	DROID_LKM_MQ_RESOLVE(droid_lkm_p_fs_context_for_mount,
-			     "fs_context_for_mount");
-	DROID_LKM_MQ_RESOLVE(droid_lkm_p_get_tree_keyed, "get_tree_keyed");
-	droid_lkm_p_kill_litter_super =
-		(typeof(droid_lkm_p_kill_litter_super))
-		droid_lkm_sym("kill_litter_super");
-	droid_lkm_p_d_genocide =
-		(typeof(droid_lkm_p_d_genocide))droid_lkm_sym("d_genocide");
+			     fs_context_for_mount, "fs_context_for_mount");
+	DROID_LKM_MQ_RESOLVE(droid_lkm_p_get_tree_keyed, get_tree_keyed,
+			     "get_tree_keyed");
+#pragma push_macro("kill_litter_super")
+#undef kill_litter_super
+	droid_lkm_p_kill_litter_super = droid_lkm_ks.kill_litter_super;
+#pragma pop_macro("kill_litter_super")
+	droid_lkm_p_d_genocide = droid_lkm_ks.d_genocide;
 	if (!droid_lkm_p_kill_litter_super && !droid_lkm_p_d_genocide) {
 		droid_lkm_warn("mqueue shim: kill_litter_super/d_genocide not found\n");
 		missing++;
@@ -471,27 +470,25 @@ int droid_lkm_mqueue_shim_init(void)
 	 * same signature, so the newer name is asked first and the old one
 	 * keeps every kernel before it working
 	 */
-	droid_lkm_p_netlink_getsockbyfd =
-		(typeof(droid_lkm_p_netlink_getsockbyfd))
-		droid_lkm_sym("netlink_getsockbyfd");
-	droid_lkm_p_netlink_getsockbyfilp =
-		(typeof(droid_lkm_p_netlink_getsockbyfilp))
-		droid_lkm_sym("netlink_getsockbyfilp");
+	droid_lkm_p_netlink_getsockbyfd = droid_lkm_ks.netlink_getsockbyfd;
+	droid_lkm_p_netlink_getsockbyfilp = droid_lkm_ks.netlink_getsockbyfilp;
 	if (!droid_lkm_p_netlink_getsockbyfd && !droid_lkm_p_netlink_getsockbyfilp) {
 		droid_lkm_warn("mqueue shim: %s not found\n",
 			      "netlink_getsockbyfd/filp");
 		missing++;
 	}
-	DROID_LKM_MQ_RESOLVE(droid_lkm_p_netlink_attachskb,
+	DROID_LKM_MQ_RESOLVE(droid_lkm_p_netlink_attachskb, netlink_attachskb,
 			     "netlink_attachskb");
-	DROID_LKM_MQ_RESOLVE(droid_lkm_p_netlink_sendskb, "netlink_sendskb");
-	DROID_LKM_MQ_RESOLVE(droid_lkm_p_netlink_detachskb,
+	DROID_LKM_MQ_RESOLVE(droid_lkm_p_netlink_sendskb, netlink_sendskb,
+			     "netlink_sendskb");
+	DROID_LKM_MQ_RESOLVE(droid_lkm_p_netlink_detachskb, netlink_detachskb,
 			     "netlink_detachskb");
 	DROID_LKM_MQ_RESOLVE(droid_lkm_p_schedule_hrtimeout_range_clock,
+			     schedule_hrtimeout_range_clock,
 			     "schedule_hrtimeout_range_clock");
 #ifdef CONFIG_COMPAT
 	DROID_LKM_MQ_RESOLVE(droid_lkm_p_get_compat_sigevent,
-			     "get_compat_sigevent");
+			     get_compat_sigevent, "get_compat_sigevent");
 #endif
 
 	if (missing) {

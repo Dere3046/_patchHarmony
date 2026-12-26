@@ -66,7 +66,15 @@ struct workqueue_struct;
 struct work_struct;
 struct rb_node;
 struct tracepoint;
+struct srcu_struct;
 struct vm_area_struct;
+struct inode_operations;
+struct qstr;
+struct ctl_table_set;
+struct ctl_table_root;
+struct sock;
+struct sk_buff;
+struct compat_sigevent;
 
 struct droid_lkm_ksym {
 
@@ -375,6 +383,84 @@ struct droid_lkm_ksym {
 				       bool success);
 	void (*mmap_lock_do_trace_rel)(struct mm_struct *mm, bool write);
 
+	/* exit tracepoint and srcu helpers */
+	struct tracepoint *tp_sched_process_exit;
+	int (*tracepoint_probe_register)(struct tracepoint *tp, void *probe,
+					 void *data);
+	int (*tracepoint_probe_unregister)(struct tracepoint *tp, void *probe,
+					   void *data);
+	void (*synchronize_srcu)(struct srcu_struct *ssp);
+	struct srcu_struct *tracepoint_srcu;
+
+	/* syscall tables and runtime probe metadata */
+	unsigned long *sys_call_table;
+	unsigned long *compat_sys_call_table;
+	const char *linux_banner;
+	void *nop_mnt_idmap;
+
+	/* proc and status helpers */
+	struct inode_operations *proc_ns_dir_inode_operations;
+	const struct dentry_operations *pid_dentry_operations;
+	struct inode *(*proc_pid_make_inode)(struct super_block *sb,
+					     struct task_struct *task,
+					     umode_t mode);
+	void (*__seq_puts)(struct seq_file *m, const char *s);
+	void (*seq_putc)(struct seq_file *m, char c);
+	void (*seq_put_decimal_ull)(struct seq_file *m, const char *delimiter,
+				    unsigned long long num);
+
+	/* pidns and ipcns data symbols */
+	int *pid_max;
+	struct nsproxy *init_nsproxy;
+
+	/* dentry and ipc sysctl helpers */
+	struct dentry *(*lookup_one_qstr_excl)(const struct qstr *name,
+					       struct dentry *base,
+					       unsigned int flags);
+	struct dentry *(*d_alloc)(struct dentry *parent,
+				  const struct qstr *name);
+	struct dentry *(*d_lookup)(const struct dentry *parent,
+				   const struct qstr *name);
+	void (*setup_sysctl_set)(struct ctl_table_set *set,
+				 struct ctl_table_root *root,
+				 int (*is_seen)(struct ctl_table_set *));
+	void (*retire_sysctl_set)(struct ctl_table_set *set);
+	struct ctl_table_header *(*__register_sysctl_table)(
+		struct ctl_table_set *set, const char *path,
+		struct ctl_table *table DROID_LKM_REG_SYSCTL_PARAM);
+	int (*in_egroup_p)(kgid_t grp);
+
+	/* mqueue shim helpers */
+	struct filename *(*getname_uflags)(const char __user *filename,
+					   int uflags);
+	struct filename *(*getname)(const char __user *filename);
+	void (*putname)(struct filename *name);
+	unsigned int (*get_next_ino)(void);
+	int (*vfs_mkobj)(struct dentry *dentry, umode_t mode,
+			 int (*f)(struct dentry *, umode_t, void *),
+			 void *data);
+	struct fs_context *(*fs_context_for_mount)(struct file_system_type *type,
+						   unsigned int sb_flags);
+	int (*get_tree_keyed)(struct fs_context *fc,
+			      int (*fill_super)(struct super_block *sb,
+						struct fs_context *fc),
+			      void *key);
+	void (*kill_litter_super)(struct super_block *sb);
+	void (*d_genocide)(struct dentry *parent);
+	struct sock *(*netlink_getsockbyfd)(int fd);
+	struct sock *(*netlink_getsockbyfilp)(struct file *filp);
+	int (*netlink_attachskb)(struct sock *sk, struct sk_buff *skb,
+				 long *timeo, struct sock *ssk);
+	int (*netlink_sendskb)(struct sock *sk, struct sk_buff *skb);
+	void (*netlink_detachskb)(struct sock *sk, struct sk_buff *skb);
+	int (*schedule_hrtimeout_range_clock)(ktime_t *expires, u64 delta,
+					      const enum hrtimer_mode mode,
+					      clockid_t clock_id);
+#ifdef CONFIG_COMPAT
+	int (*get_compat_sigevent)(struct sigevent *event,
+				   const struct compat_sigevent __user *u);
+#endif
+
 	/*
 	 * the hook engine patches text through the fixmap and resolves these
 	 * itself, silently falling back when one is missing. resolving them here
@@ -565,6 +651,45 @@ struct user_namespace *droid_lkm_get_user_ns(struct user_namespace *ns);
 	X(destroy_workqueue, "destroy_workqueue") \
 	X(queue_work_on, "queue_work_on") \
 	X(register_sysctl, "register_sysctl") \
+	X(tp_sched_process_exit, "__tracepoint_sched_process_exit") \
+	X(tracepoint_probe_register, "tracepoint_probe_register") \
+	X(tracepoint_probe_unregister, "tracepoint_probe_unregister") \
+	X(synchronize_srcu, "synchronize_srcu") \
+	X(tracepoint_srcu, "tracepoint_srcu") \
+	X(sys_call_table, "sys_call_table") \
+	X(compat_sys_call_table, "compat_sys_call_table") \
+	X(linux_banner, "linux_banner") \
+	X(nop_mnt_idmap, "nop_mnt_idmap") \
+	X(proc_ns_dir_inode_operations, "proc_ns_dir_inode_operations") \
+	X(pid_dentry_operations, "pid_dentry_operations") \
+	X(proc_pid_make_inode, "proc_pid_make_inode") \
+	X(__seq_puts, "__seq_puts") \
+	X(seq_putc, "seq_putc") \
+	X(seq_put_decimal_ull, "seq_put_decimal_ull") \
+	X(pid_max, "pid_max") \
+	X(init_nsproxy, "init_nsproxy") \
+	X(lookup_one_qstr_excl, "lookup_one_qstr_excl") \
+	X(d_alloc, "d_alloc") \
+	X(d_lookup, "d_lookup") \
+	X(setup_sysctl_set, "setup_sysctl_set") \
+	X(retire_sysctl_set, "retire_sysctl_set") \
+	X(__register_sysctl_table, "__register_sysctl_table") \
+	X(in_egroup_p, "in_egroup_p") \
+	X(getname_uflags, "getname_uflags") \
+	X(getname, "getname") \
+	X(putname, "putname") \
+	X(get_next_ino, "get_next_ino") \
+	X(vfs_mkobj, "vfs_mkobj") \
+	X(fs_context_for_mount, "fs_context_for_mount") \
+	X(get_tree_keyed, "get_tree_keyed") \
+	X(kill_litter_super, "kill_litter_super") \
+	X(d_genocide, "d_genocide") \
+	X(netlink_getsockbyfd, "netlink_getsockbyfd") \
+	X(netlink_getsockbyfilp, "netlink_getsockbyfilp") \
+	X(netlink_attachskb, "netlink_attachskb") \
+	X(netlink_sendskb, "netlink_sendskb") \
+	X(netlink_detachskb, "netlink_detachskb") \
+	X(schedule_hrtimeout_range_clock, "schedule_hrtimeout_range_clock") \
 	X(text_start, "_text") \
 	X(text_end, "_end") \
 	X(kimage_voffset, "kimage_voffset") \
@@ -582,6 +707,7 @@ extern int *droid_lkm_ks_sysctl_overcommit_memory;
 extern rwlock_t *droid_lkm_ks_tasklist_lock;
 extern const struct proc_ns_operations *droid_lkm_ks_ipcns_operations;
 
+unsigned long droid_lkm_ksym_lookup(const char *name);
 int droid_lkm_ksym_init(void);
 
 #endif

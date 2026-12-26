@@ -553,13 +553,11 @@ __nocfi noinline int droid_lkm_sysctl_in_egroup_p(kgid_t grp)
 
 int droid_lkm_ipc_sysctls_init(void)
 {
-	droid_lkm_setup_sysctl_set_fn =
-		(void *)droid_lkm_sym("setup_sysctl_set");
-	droid_lkm_retire_sysctl_set_fn =
-		(void *)droid_lkm_sym("retire_sysctl_set");
+	droid_lkm_setup_sysctl_set_fn = droid_lkm_ks.setup_sysctl_set;
+	droid_lkm_retire_sysctl_set_fn = droid_lkm_ks.retire_sysctl_set;
 	droid_lkm_register_sysctl_table_fn =
-		(void *)droid_lkm_sym("__register_sysctl_table");
-	droid_lkm_in_egroup_p_fn = (void *)droid_lkm_sym("in_egroup_p");
+		droid_lkm_ks.__register_sysctl_table;
+	droid_lkm_in_egroup_p_fn = droid_lkm_ks.in_egroup_p;
 
 	
 	if (!droid_lkm_setup_sysctl_set_fn ||

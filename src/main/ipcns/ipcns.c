@@ -750,7 +750,7 @@ int droid_lkm_ipcns_init(void)
 	}
 
 	if (droid_lkm_caps.ipc_ns.owner == DROID_LKM_KERNEL) {
-		init_nsp = (struct nsproxy *)droid_lkm_sym("init_nsproxy");
+		init_nsp = droid_lkm_ks.init_nsproxy;
 		if (!init_nsp) {
 			return -ENODATA;
 		}
@@ -814,8 +814,8 @@ int droid_lkm_ipcns_init(void)
 		}
 		{
 			struct proc_ns_operations *kops =
-				(struct proc_ns_operations *)droid_lkm_sym(
-					"ipcns_operations");
+				(struct proc_ns_operations *)
+					droid_lkm_ks_ipcns_operations;
 			struct proc_ns_operations ops_copy;
 			char name_buf[8] = { };
 

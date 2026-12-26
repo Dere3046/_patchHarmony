@@ -1,22 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (C) 2026 Dere3046
+ * Copyright (C) 2026 dere3046
  */
 
 #include <linux/module.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 
-#include "core.h"
-#include "ds_compat.h"
-#include "ds_hook.h"
-#include "hk.h"
-#include "hk_patch.h"
+#include "ds_client.h"
 #include "ghost.h"
 #include "ddl_hit.h"
 #include "vendor_syms.h"
 
-/* 0444 covers sysfs. The module loader can still call .set on an argument. */
+/* 0444 covers sysfs module loader can still call .set on argument */
 static DROID_LKM_ENTRY int dlc_stats_readonly(const char *val, const struct kernel_param *kp)
 {
 	return -EPERM;
@@ -36,48 +32,23 @@ static const struct kernel_param_ops dlc_ddl_stats_ops = {
 module_param_cb(ddl_stats, &dlc_ddl_stats_ops, NULL, 0444);
 MODULE_PARM_DESC(ddl_stats, "read-only DDL state, route and bounds skips");
 
-static unsigned long __nocfi dlc_hk_resolve(const char *name)
-{
-	return ds_compat_sym(name);
-}
-
-static const struct hk_env dlc_hk_env = {
-	.size = sizeof(dlc_hk_env),
-	.flags = HK_ENV_F_LM_DIRECT,
-	.resolve = dlc_hk_resolve,
-	.write = hk_write_kernel,
-};
-
 static int __init droid_lkm_vendor_init(void)
 {
 	int ret;
 
-	ret = ds_compat_init("droid_lkm_vendor", "dlc_");
+	ret = ds_client_init("droid_lkm_vendor");
 	if (ret)
 		return ret;
 	dlc_vendor_syms_init();
 
-	ret = hk_env_init(&dlc_hk_env);
-	if (ret) {
-		pr_err("[E] [droid_lkm_vendor] hk_env_init failed: %d\n", ret);
-		return ret;
-	}
-
-	ds_hook_policy_apply();
-
-	// the fixup is why this module exists
-	// a silent miss leaves vendor callers with NULL
 	ret = dlc_ghost_init();
 	if (ret) {
 		pr_err("[E] [droid_lkm_vendor] ghost: refusing to load, hook not installed (%d); ghost=0 turns the fixup off\n",
 		       ret);
-		ds_hook_exit();
-		hk_env_exit();
-		ds_compat_layout_exit();
+		ds_client_exit();
 		return ret;
 	}
 
-	/* vendor ddl history bounds */
 	(void)dlc_ddl_hit_init();
 	pr_info("[I] [droid_lkm_vendor] ready\n");
 	return 0;
@@ -87,9 +58,7 @@ static void __exit droid_lkm_vendor_exit(void)
 {
 	dlc_ddl_hit_exit();
 	dlc_ghost_exit();
-	ds_hook_exit();
-	hk_env_exit();
-	ds_compat_layout_exit();
+	ds_client_exit();
 }
 
 module_init(droid_lkm_vendor_init);

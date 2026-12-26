@@ -435,7 +435,7 @@ static inline void droid_lkm_slot_inflight_put(void)
 
 static unsigned long __nocfi droid_lkm_sc_resolve(const char *name)
 {
-	return droid_lkm_sym(name);
+	return droid_lkm_ksym_lookup(name);
 }
 
 static int droid_lkm_slot_install_pidns(void)
@@ -574,17 +574,11 @@ static int droid_lkm_exit_tp_install(void)
 	(void)sizeof(register_trace_sched_process_exit(
 		droid_lkm_sched_process_exit_tp, NULL));
 
-	droid_lkm_exit_tp = (struct tracepoint *)droid_lkm_sym(
-		"__tracepoint_sched_process_exit");
-	droid_lkm_tp_reg_fn = (typeof(&tracepoint_probe_register))droid_lkm_sym(
-		"tracepoint_probe_register");
-	droid_lkm_tp_unreg_fn =
-		(typeof(&tracepoint_probe_unregister))droid_lkm_sym(
-			"tracepoint_probe_unregister");
-	droid_lkm_sync_srcu_fn = (typeof(&synchronize_srcu))droid_lkm_sym(
-		"synchronize_srcu");
-	droid_lkm_tp_srcu =
-		(struct srcu_struct *)droid_lkm_sym("tracepoint_srcu");
+	droid_lkm_exit_tp = droid_lkm_ks.tp_sched_process_exit;
+	droid_lkm_tp_reg_fn = droid_lkm_ks.tracepoint_probe_register;
+	droid_lkm_tp_unreg_fn = droid_lkm_ks.tracepoint_probe_unregister;
+	droid_lkm_sync_srcu_fn = droid_lkm_ks.synchronize_srcu;
+	droid_lkm_tp_srcu = droid_lkm_ks.tracepoint_srcu;
 
 	if (!droid_lkm_exit_tp || !droid_lkm_tp_reg_fn || !droid_lkm_tp_unreg_fn)
 		return -ENOENT;
@@ -1073,12 +1067,10 @@ int droid_lkm_slot_init(void)
 	int ret;
 
 	WRITE_ONCE(droid_lkm_slot_exiting, false);
-	droid_lkm_sys_call_table =
-		(unsigned long *)droid_lkm_sym("sys_call_table");
+	droid_lkm_sys_call_table = droid_lkm_ks.sys_call_table;
 
 #ifdef CONFIG_COMPAT
-	droid_lkm_compat_sys_call_table =
-		(unsigned long *)droid_lkm_sym("compat_sys_call_table");
+	droid_lkm_compat_sys_call_table = droid_lkm_ks.compat_sys_call_table;
 	if (!droid_lkm_compat_sys_call_table)
 		droid_lkm_info("no compat_sys_call_table in kallsyms, 32 bit ipc syscalls stay ENOSYS\n");
 #endif

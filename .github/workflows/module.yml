@@ -135,7 +135,10 @@ jobs:
               "android14-5.15", "android14-6.1", "android15-6.6",
               "android16-6.12", "android17-6.18",
           ]
-          core_mods = ["droid_lkm.ko", "droid_lkm_vendor.ko"]
+          core_mods = [
+              "droid_lkm.ko", "droid_lkm_vendor.ko", "droid_lkm_devtmpfs.ko",
+              "droid_lkm_misc.ko", "droid_lkm_xt.ko", "droid_lkm_userns.ko",
+          ]
           for zp in zips:
               with zipfile.ZipFile(zp) as zf:
                   names = set(zf.namelist())

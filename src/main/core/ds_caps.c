@@ -60,7 +60,7 @@ static unsigned long droid_lkm_caps_sym_any(const char *const *names, int n)
 	int i;
 
 	for (i = 0; i < n; i++) {
-		unsigned long addr = droid_lkm_sym(names[i]);
+		unsigned long addr = droid_lkm_ksym_lookup(names[i]);
 
 		if (addr)
 			return addr;
@@ -113,7 +113,7 @@ static void droid_lkm_caps_classify(void)
 		"ksys_msgget", "ipc_addid", "ipc_obtain_object_check",
 	};
 	struct droid_lkm_caps *caps = &droid_lkm_caps;
-	unsigned long *tab = (unsigned long *)droid_lkm_sym("sys_call_table");
+	unsigned long *tab = droid_lkm_ks.sys_call_table;
 
 	droid_lkm_caps_slot_dump(tab, __NR_mq_open, "mq_open");
 	droid_lkm_caps_slot_dump(tab, __NR_msgget, "msgget");
@@ -152,7 +152,7 @@ static void droid_lkm_caps_classify(void)
 		caps->sysvipc.reason = "no ksys_msgget/ipc_addid, the module port serves the calls";
 	}
 
-	if (droid_lkm_sym("compat_sys_call_table")) {
+	if (droid_lkm_ks.compat_sys_call_table) {
 		caps->compat32.owner = DROID_LKM_KERNEL;
 		caps->compat32.reason = "compat_sys_call_table is in the image";
 	} else {
@@ -172,7 +172,7 @@ static void droid_lkm_caps_classify(void)
 static unsigned int droid_lkm_caps_parse_version(void)
 {
 	unsigned int major = 0, minor = 0, patch = 0;
-	const char *banner = (const char *)droid_lkm_sym("linux_banner");
+	const char *banner = droid_lkm_ks.linux_banner;
 
 	/* utsname() reads current->nsproxy using this module's task_struct layout */
 	if (!banner || sscanf(banner, "Linux version %u.%u.%u",
@@ -185,7 +185,7 @@ static unsigned int droid_lkm_caps_parse_version(void)
 int droid_lkm_caps_init(void)
 {
 	struct droid_lkm_caps *caps = &droid_lkm_caps;
-	void *idmap_none = (void *)droid_lkm_sym("nop_mnt_idmap");
+	void *idmap_none = droid_lkm_ks.nop_mnt_idmap;
 
 	caps->version = droid_lkm_caps_parse_version();
 	if (!caps->version) {
@@ -213,7 +213,7 @@ int droid_lkm_caps_init(void)
 	 * unmap entry to do_vmi_munmap, so the symbol answers this one and the
 	 * version is not consulted.
 	 */
-	caps->mmap_takes_vm_flags = droid_lkm_sym("do_vmi_munmap") != 0;
+	caps->mmap_takes_vm_flags = droid_lkm_ks.do_vmi_munmap != NULL;
 	caps->has_ns_count = caps->version >= DROID_LKM_VERSION(5, 15, 0);
 	caps->ctl_takes_table = caps->version < DROID_LKM_VERSION(6, 12, 0);
 
@@ -223,13 +223,13 @@ int droid_lkm_caps_init(void)
 	 * with the wrong shape and corrupt state, so refuse instead.
 	 */
 	if (caps->version >= DROID_LKM_VERSION(6, 6, 0) &&
-	    !droid_lkm_sym("do_vmi_munmap")) {
+	    !droid_lkm_ks.do_vmi_munmap) {
 		droid_lkm_err("kernel %u.%u has no do_vmi_munmap, refusing to load\n",
 			      caps->version >> 16, (caps->version >> 8) & 0xff);
 		return -ENODEV;
 	}
 	if (caps->version < DROID_LKM_VERSION(6, 1, 0) &&
-	    !droid_lkm_sym("__do_munmap")) {
+	    !droid_lkm_ks.__do_munmap) {
 		droid_lkm_err("kernel %u.%u has no __do_munmap, refusing to load\n",
 			      caps->version >> 16, (caps->version >> 8) & 0xff);
 		return -ENODEV;

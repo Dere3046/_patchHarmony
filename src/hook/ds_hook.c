@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (C) 2026 Dere3046
+ * Copyright (C) 2026 dere3046
  */
 
 #include <linux/gfp.h>
@@ -222,7 +222,7 @@ static int ds_hook_route_install(struct ds_hook *h, const char *sym,
 		/*
 		 * HooKern's built-in CALLER_GUARD checks within_module(LR, THIS_MODULE).
 		 * When a standalone consumer module hosts the wrapper, check LR against
-		 * that consumer's struct module instead so orig() calls do not re-enter.
+		 * that consumer's struct module instead so orig() calls do not re-enter
 		 */
 		if (guard == DS_HOOK_GUARD_CALLER && h->owner &&
 		    h->owner != THIS_MODULE)
@@ -292,7 +292,7 @@ static int ds_hook_auto(struct ds_hook *h, const char *sym, const char *wrap,
 	/*
 	 * If inline enable failed and left HooKern tracking h->hook as
 	 * HK_HOOK_PENDING, never retry with kprobe on the same struct (which
-	 * would memset h->hook while it is still linked in HooKern).
+	 * would memset h->hook while it is still linked in HooKern)
 	 */
 	if (ret && route == DS_HOOK_TEXT && !(flags & DS_HOOK_F_NO_FALLBACK) &&
 	    READ_ONCE(h->hook.state) != HK_HOOK_PENDING) {
@@ -408,9 +408,9 @@ int ds_hook_install_text(struct ds_hook *h, const char *sym, const char *wrap,
 	return 0;
 }
 
-int ds_hook_install_kprobe_guard(struct ds_hook *h, const char *sym,
-				 const char *wrap, enum ds_hook_guard guard,
-				 void **orig)
+int ds_hook_install_kprobe_guard_owner(struct ds_hook *h, struct module *owner,
+				       const char *sym, const char *wrap,
+				       enum ds_hook_guard guard, void **orig)
 {
 	int ret;
 
@@ -424,6 +424,7 @@ int ds_hook_install_kprobe_guard(struct ds_hook *h, const char *sym,
 		return -EOPNOTSUPP;
 	memset(h, 0, sizeof(*h));
 	h->name = sym;
+	h->owner = owner ? owner : THIS_MODULE;
 
 	ret = ds_hook_route_install(h, sym, wrap, DS_HOOK_KPROBE, guard,
 				    ds_hook_effective_flags(0), orig);
@@ -436,6 +437,14 @@ int ds_hook_install_kprobe_guard(struct ds_hook *h, const char *sym,
 	ds_hook_info("hook %s on the kprobe route (entry 0x%016lx orig 0x%016lx)\n",
 		     sym, h->addr, h->orig);
 	return 0;
+}
+
+int ds_hook_install_kprobe_guard(struct ds_hook *h, const char *sym,
+				 const char *wrap, enum ds_hook_guard guard,
+				 void **orig)
+{
+	return ds_hook_install_kprobe_guard_owner(h, THIS_MODULE, sym, wrap,
+						  guard, orig);
 }
 
 int ds_hook_install_kprobe(struct ds_hook *h, const char *sym,

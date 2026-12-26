@@ -165,21 +165,14 @@ __nocfi noinline struct dentry *lookup_one_len(const char *name, struct dentry *
 	if (droid_lkm_ks.lookup_one_len)
 		return droid_lkm_ks.lookup_one_len(name, base, len);
 
-	{
-		static struct dentry *(*fn)(const struct qstr *, struct dentry *,
-					     unsigned int);
+	if (droid_lkm_ks.lookup_one_qstr_excl && base && base->d_inode) {
+		struct qstr q = {
+			.name = name,
+			.hash_len = hashlen_create(
+				full_name_hash(NULL, name, len), len),
+		};
 
-		if (!fn)
-			fn = (void *)droid_lkm_sym("lookup_one_qstr_excl");
-		if (fn && base && base->d_inode) {
-			struct qstr q = {
-				.name = name,
-				.hash_len = hashlen_create(
-					full_name_hash(NULL, name, len), len),
-			};
-
-			return fn(&q, base, 0);
-		}
+		return droid_lkm_ks.lookup_one_qstr_excl(&q, base, 0);
 	}
 	return ERR_PTR(-ENOSYS);
 }

@@ -263,7 +263,7 @@ droid_lkm_pidns_create_for(struct pid_namespace *parent,
 	 * Published main-backend namespaces are retained until reboot. Only
 	 * misc calls droid_lkm_pidns_detach_user_ns() before freeing an owner.
 	 * Never borrow a native owner or pin it for the rest of the boot, even
-	 * when this build has real get/put helpers. Native PID has its own pair.
+	 * when this build has real get/put helpers. Native PID has its own pair
 	 */
 	if (droid_lkm_kernel_user_ns())
 		user_ns = droid_lkm_ks.init_user_ns;
@@ -417,7 +417,7 @@ __nocfi noinline void droid_lkm_pidns_discard(struct pid_namespace *ns)
 
 /*
  * Detach any fake pid_namespace that still points at a dying fake
- * user_namespace before the userns object is freed via RCU.
+ * user_namespace before the userns object is freed via RCU
  */
 DROID_LKM_ENTRY void droid_lkm_pidns_detach_user_ns(struct user_namespace *uns)
 {
@@ -435,7 +435,6 @@ DROID_LKM_ENTRY void droid_lkm_pidns_detach_user_ns(struct user_namespace *uns)
 	}
 	spin_unlock_irqrestore(&droid_lkm_pidns_lock, flags);
 }
-EXPORT_SYMBOL_GPL(droid_lkm_pidns_detach_user_ns);
 
 struct pid_namespace *droid_lkm_pidns_task_for_children(struct task_struct *task)
 {
@@ -678,7 +677,7 @@ static int droid_lkm_pidns_install(struct nsset *nsset, struct ns_common *ns)
 	 * every setns would add one and the ns could only be neutralized at
 	 * unload. the real reference is the one the nsfs inode holds through
 	 * droid_lkm_pidns_get_active()/put_common(), and live use is tracked
-	 * through the namespace IDR.
+	 * through the namespace IDR
 	 */
 	droid_lkm_nsproxy_set_pid_ns_for_children(nsproxy, new);
 	return 0;
@@ -962,7 +961,7 @@ static int droid_lkm_pidns_init_native(void)
 		droid_native_pidns_exit();
 		return -ENOMEM;
 	}
-	droid_lkm_pidns_retire_reaper = (struct task_struct *)droid_lkm_sym("init_task");
+	droid_lkm_pidns_retire_reaper = droid_lkm_ks.init_task;
 	droid_lkm_reaper_task = kthread_run(droid_lkm_zap_fn, NULL, "ds-zap");
 	if (IS_ERR(droid_lkm_reaper_task)) {
 		ret = PTR_ERR(droid_lkm_reaper_task);
@@ -1004,7 +1003,7 @@ static int droid_lkm_pidns_init_main(void)
 		return -ENOMEM;
 	}
 
-	droid_lkm_pidns_retire_reaper = (struct task_struct *)droid_lkm_sym("init_task");
+	droid_lkm_pidns_retire_reaper = droid_lkm_ks.init_task;
 	if (!droid_lkm_pidns_retire_reaper)
 		droid_lkm_warn("init_task not found, leaked pidns keep a null reaper\n");
 
@@ -1208,7 +1207,7 @@ __nocfi noinline void droid_lkm_pidns_exit(void)
  *
  * upstream reads the cursor through idr_get_cursor()/idr_set_cursor(), which are
  * static inline in include/linux/idr.h on every branch we build for, so there is
- * no symbol to resolve and the field is touched directly as those do.
+ * no symbol to resolve and the field is touched directly as those do
  */
 
 static int droid_lkm_pidns_sysctl_zero;
@@ -1306,7 +1305,7 @@ void droid_lkm_pidns_sysctl_init(void)
 	 * the live pid_max is the upper bound upstream uses, and the static one
 	 * only has to be permissive enough for a kernel without the symbol
 	 */
-	pid_max = (int *)droid_lkm_sym("pid_max");
+	pid_max = droid_lkm_ks.pid_max;
 	if (pid_max)
 		tbl[0].extra2 = pid_max;
 

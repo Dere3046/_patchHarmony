@@ -181,6 +181,12 @@ def registerFlavorTasks = { String fl, boolean primary ->
             if (coreKo) roots.add(0, coreKo.parentFile)
             def vendorKo = roots.collect { new File(it, 'droid_lkm_vendor.ko') }.find { it.isFile() }
             if (vendorKo) from(vendorKo) { into "bin/${k}" }
+            def devtmpfsKo = roots.collect { new File(it, 'droid_lkm_devtmpfs.ko') }.find { it.isFile() }
+            if (devtmpfsKo) from(devtmpfsKo) { into "bin/${k}" }
+            ['droid_lkm_misc.ko', 'droid_lkm_xt.ko', 'droid_lkm_userns.ko'].each { name ->
+                def ko = roots.collect { new File(it, name) }.find { it.isFile() }
+                if (ko) from(ko) { into "bin/${k}" }
+            }
         }
 
         dirPermissions { unix('0755') }
