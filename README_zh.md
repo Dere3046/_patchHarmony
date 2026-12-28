@@ -20,13 +20,31 @@
 | **6.18** | Android 17 | `android17-6.18` |
 
 5.15 至 6.12 额外构建可选扩展模块组：由 `droid_lkm_misc.ko` 作为共享宿主提供
-`khook`、`ti` 与状态面服务，按需加载独立的 `droid_lkm_xt.ko`（网络过滤扩展，含 `xt_addrtype` 与 `ip6table_nat`）、
+`khook`、`ti` 与状态面服务，按需加载独立的 `droid_lkm_xt.ko`（`xt_addrtype`）、
 `droid_lkm_devtmpfs.ko`（`devtmpfs`）和 `droid_lkm_userns.ko`（面向部分沙盒场景的
 模拟用户命名空间，**不支持 Rootless 容器**）。
 
 在 `CONFIG_PID_NS=n` 的内核上，内核仍可能持有未计数的引用，因此 `main` 后端将已发布的
 PID 命名空间保留到重启。每次启动全局累计上限为 4096 个，达到上限后新建返回 `ENOSPC`。
 长期运行时可查看 `/proc/droid_lkm/features` 中的 `pidns objects`。
+
+## 可选网络模块
+
+上表 8 个目标均可独立构建以下模块，无需加载 `droid_lkm_misc` 或 `droid_lkm_xt`。
+构建时使用对应 DDK 的内核驱动源码。若内核已提供该驱动（`y` 或 `m`）或缺少依赖，
+构建会跳过该模块。
+
+- `ip6table_nat.ko` 为传统 ip6tables 提供 IPv6 `nat` 表，依赖传统 IPv6 表和 `NF_NAT`。
+  `MASQUERADE` 等目标还需内核单独支持。可用 `ip6tables-legacy -t nat -S` 检查表。
+- `macvlan.ko` 支持在同一父接口上创建具有独立 MAC 地址的虚拟接口。
+  可用 `ip -d link show type macvlan` 查看已创建的接口。
+
+升级时保留原有模块选择。若之前使用内含 NAT 的 `droid_lkm_xt`，请在 WebUI 中单独开启
+`ip6table_nat`，或将其加入 `modules=` 列表。加载器会跳过检测到的内建或已加载驱动。
+
+如需在已准备好的 Android 18 7.3 内核树上单独构建网络模块，可执行
+`make VER=android18-7.3 KDIR=/path/to/kernel/build DROID_LKM_NET_ONLY=1`。
+CI 仅打包上表 8 个目标。真机兼容性取决于内核符号、模块版本和签名策略。
 
 ## 配置与只读诊断
 

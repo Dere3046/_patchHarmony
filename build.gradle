@@ -189,6 +189,10 @@ def registerFlavorTasks = { String fl, boolean primary ->
                     into "bin/${k}"
                     rename { 'droid_lkm.ko' }
                 }
+                from(coreKo.parentFile) {
+                    include 'ip6table_nat.ko', 'macvlan.ko'
+                    into "bin/${k}"
+                }
             }
             def roots = [outDir, outNativeDir, outBothDir].collect { new File(it.asFile, k) }
             if (coreKo) roots.add(0, coreKo.parentFile)

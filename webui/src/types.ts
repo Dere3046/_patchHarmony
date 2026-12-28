@@ -19,7 +19,9 @@ export interface FlavorCapabilities {
 
 export type ParamType = 'bool' | 'enum' | 'str' | 'num';
 export type MiscExtensionModuleName = 'droid_lkm_xt' | 'droid_lkm_devtmpfs' | 'droid_lkm_userns';
-export type ModuleName = 'droid_lkm' | 'droid_lkm_vendor' | 'droid_lkm_misc' | MiscExtensionModuleName;
+export type ParamModule = 'droid_lkm' | 'droid_lkm_vendor' | 'droid_lkm_misc' | MiscExtensionModuleName;
+export type NetworkModule = 'ip6table_nat' | 'macvlan';
+export type ModuleName = ParamModule | NetworkModule;
 
 export interface ParamSpec {
   key: string;
@@ -32,7 +34,7 @@ export interface ParamSpec {
 
 export interface ExtraParam {
   id: number;
-  mod: ModuleName;
+  mod: ParamModule;
   key: string;
   val: string;
 }
@@ -144,6 +146,7 @@ export interface StatusSnapshot {
   xtLoaded: boolean;
   devtmpfsLoaded: boolean;
   usernsLoaded: boolean;
+  networkLoaded?: NetworkModule[];
   refs?: Partial<Record<ModuleName, number>>;
   misc: MiscStatus;
   ghostStats?: Record<string, string>;

@@ -66,12 +66,14 @@ export const MISC_EXTENSION_MODULES: MiscExtensionModuleName[] = [
   'droid_lkm_userns'
 ];
 
-export const MODULES: ModuleName[] = [
+export const PARAM_MODULES = [
   'droid_lkm',
   'droid_lkm_vendor',
   'droid_lkm_misc',
   ...MISC_EXTENSION_MODULES
-];
+] as const;
+export const NETWORK_MODULES = ['ip6table_nat', 'macvlan'] as const;
+export const MODULES: ModuleName[] = [...PARAM_MODULES, ...NETWORK_MODULES];
 
 export function hasKo(kos: string[], kmi: string, mod: ModuleName): boolean {
   // Legacy snapshots only carried basenames. Never union multiple KMI directories.
@@ -358,21 +360,18 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
   const kos = (sections.kos || []).map((s) => s.trim()).filter(Boolean);
   const modLines = (sections.modules || []).map((s) => s.trim()).filter(Boolean);
   const refs: Partial<Record<ModuleName, number>> = {};
+  const loaded = new Set<string>();
   for (const line of modLines) {
     const [mod, , count] = line.split(/\s+/);
-    if (MODULES.includes(mod as ModuleName) && /^\d+$/.test(count)) refs[mod as ModuleName] = Number(count);
+    if (!MODULES.includes(mod as ModuleName)) continue;
+    loaded.add(mod);
+    if (/^\d+$/.test(count)) refs[mod as ModuleName] = Number(count);
   }
   const procEntries: Record<string, boolean> = {};
   for (const name of ['pid', 'pid_for_children', 'ipc', 'user', 'uid_map', 'gid_map', 'setgroups']) {
     const visible = optionalFlag(metaKv['proc_' + name]);
     if (visible !== undefined) procEntries[name] = visible;
   }
-  const loaded = modLines.some((l) => /^droid_lkm\s/.test(l));
-  const vendorLoaded = modLines.some((l) => /^droid_lkm_vendor\s/.test(l));
-  const miscLoaded = modLines.some((l) => /^droid_lkm_misc\s/.test(l));
-  const xtLoaded = modLines.some((l) => /^droid_lkm_xt\s/.test(l));
-  const devtmpfsLoaded = modLines.some((l) => /^droid_lkm_devtmpfs\s/.test(l));
-  const usernsLoaded = modLines.some((l) => /^droid_lkm_userns\s/.test(l));
   const activeVendorParams = parseSysParams((sections.params_droid_lkm_vendor || []).join('\n'));
   let configText = (sections.config || []).join('\n').replace(/\n$/, '');
   const saved = parseSavedConfig(configText);
@@ -416,12 +415,13 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
     },
     kmis: kmis.length ? kmis : metaKv.kmi ? [metaKv.kmi] : [],
     kos,
-    loaded,
-    vendorLoaded,
-    miscLoaded,
-    xtLoaded,
-    devtmpfsLoaded,
-    usernsLoaded,
+    loaded: loaded.has('droid_lkm'),
+    vendorLoaded: loaded.has('droid_lkm_vendor'),
+    miscLoaded: loaded.has('droid_lkm_misc'),
+    xtLoaded: loaded.has('droid_lkm_xt'),
+    devtmpfsLoaded: loaded.has('droid_lkm_devtmpfs'),
+    usernsLoaded: loaded.has('droid_lkm_userns'),
+    networkLoaded: NETWORK_MODULES.filter((mod) => loaded.has(mod)),
     refs,
     misc: parseMiscStatus(sections.misc || []),
     ghostStats: vendorStats(activeVendorParams.ghost_stats),

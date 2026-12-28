@@ -22,16 +22,37 @@ compatibility.
 | **6.18** | Android 17 | `android17-6.18` |
 
 For 5.15 through 6.12, optional container extensions are built as standalone
-modules (`droid_lkm_xt.ko` for ported netfilter/xt extensions including
-`xt_addrtype` and `ip6table_nat`, `droid_lkm_devtmpfs.ko` for `devtmpfs`, and
-`droid_lkm_userns.ko` for fake user namespaces for selected sandbox workloads;
-rootless containers are unsupported) backed by `droid_lkm_misc.ko` as the
-shared service host (`khook` + `ti` + status plane).
+modules (`droid_lkm_xt.ko` for `xt_addrtype`, `droid_lkm_devtmpfs.ko` for
+`devtmpfs`, and `droid_lkm_userns.ko` for fake user namespaces for selected
+sandbox workloads; rootless containers are unsupported) backed by
+`droid_lkm_misc.ko` as the shared service host (`khook` + `ti` + status plane).
 
 With `CONFIG_PID_NS=n`, the `main` backend retains published PID namespaces
 until reboot because the kernel can still hold uncounted references. The
 system-wide limit is 4096 per boot; further creation fails with `ENOSPC`.
 Check `pidns objects` in `/proc/droid_lkm/features` before long runs.
+
+## Optional network modules
+
+All eight targets above can build two modules independently of `droid_lkm_misc`
+and `droid_lkm_xt`. Each uses the matching kernel source in the DDK. The build
+skips a driver if the kernel already supplies it (`y` or `m`) or lacks its
+prerequisites.
+
+- `ip6table_nat.ko` provides the IPv6 `nat` table for legacy ip6tables. It
+  requires legacy IPv6 tables and `NF_NAT`. Targets such as `MASQUERADE` need
+  separate kernel support. Check the table with `ip6tables-legacy -t nat -S`.
+- `macvlan.ko` lets you create virtual interfaces with distinct MAC addresses
+  on one parent interface. Inspect them with `ip -d link show type macvlan`.
+
+Existing configurations keep their selections. If upgrading from a build
+with NAT in `droid_lkm_xt`, enable `ip6table_nat` separately in WebUI or add
+it to the `modules=` line. The loader skips detected built-in or loaded drivers.
+
+For a manual network-only build on a prepared Android 18 7.3 tree, run
+`make VER=android18-7.3 KDIR=/path/to/kernel/build DROID_LKM_NET_ONLY=1`.
+The CI packages cover the eight targets above. Device compatibility depends
+on the kernel's symbols, module versions and signing policy.
 
 ## Configuration and read-only diagnostics
 

@@ -5,7 +5,7 @@
 
 import type { LogKind, ResolvedFlavor, ScenarioKey, StatusSnapshot } from '../types';
 import { mockBackend } from './mock.ts';
-import { parseStatusOutput } from './parser.ts';
+import { MODULES, NETWORK_MODULES, parseStatusOutput } from './parser.ts';
 import { CAPABILITY_PROBE } from './probe.ts';
 
 interface KsuInterface {
@@ -151,7 +151,13 @@ export async function fetchStatus(): Promise<StatusSnapshot> {
     'echo "###PHDROID:kos###"',
     'for f in "$MODDIR"/bin/*/*.ko; do [ -f "$f" ] && printf "%s\\n" "${f#"$MODDIR"/bin/}"; done',
     'echo "###PHDROID:modules###"',
-    'grep -E "^droid_lkm(_vendor|_misc|_xt|_devtmpfs|_userns)? " /proc/modules 2>/dev/null || true',
+    `grep -E "^(${MODULES.join('|')}) " /proc/modules 2>/dev/null || true`,
+    // Mirror service.sh for vendor kernels with built-in networking. Name-only
+    // records indicate availability without fabricating a module refcount.
+    `for mod in ${NETWORK_MODULES.join(' ')}; do [ -d "/sys/module/$mod" ] && echo "$mod"; done`,
+    'if [ -r /proc/config.gz ]; then',
+    '  zcat /proc/config.gz 2>/dev/null | sed -n "s/^CONFIG_IP6_NF_NAT=y$/ip6table_nat/p;s/^CONFIG_MACVLAN=y$/macvlan/p"',
+    'fi',
     'echo "###PHDROID:config###"',
     '[ -f "$CFG" ] && cat "$CFG"',
     'echo',

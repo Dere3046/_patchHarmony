@@ -47,14 +47,7 @@ detect_modules() {
 
 is_optional_mod() {
     case "$1" in
-        droid_lkm_vendor|droid_lkm_misc|droid_lkm_xt|droid_lkm_devtmpfs|droid_lkm_userns) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-is_misc_mod() {
-    case "$1" in
-        droid_lkm_misc|droid_lkm_xt|droid_lkm_devtmpfs|droid_lkm_userns) return 0 ;;
+        droid_lkm_vendor|droid_lkm_misc|droid_lkm_xt|droid_lkm_devtmpfs|droid_lkm_userns|ip6table_nat|macvlan) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -121,7 +114,16 @@ conf_get() {
 }
 
 is_loaded() {
-    grep -q "^$1 " /proc/modules 2>/dev/null
+    local option
+    grep -q "^$1 " /proc/modules 2>/dev/null && return 0
+    # Vendor kernels may build these in even when the matching GKI omits them.
+    case "$1" in
+        ip6table_nat) option=CONFIG_IP6_NF_NAT ;;
+        macvlan) option=CONFIG_MACVLAN ;;
+        *) return 1 ;;
+    esac
+    [ -d "/sys/module/$1" ] && return 0
+    [ -r /proc/config.gz ] && zcat /proc/config.gz 2>/dev/null | grep -qx "$option=y"
 }
 
 find_ko() {
@@ -183,7 +185,7 @@ install_with_conf() {
     local m ko cfg_kmi params out rc
     local loaded=0
     local skipped=0
-    local misc_rc=0
+    local optional_rc=0
 
     cfg_kmi=$(conf_get kmi "$cfg")
     for m in $(conf_get modules "$cfg"); do
@@ -215,8 +217,8 @@ install_with_conf() {
         log "[$mode] insmod $m (${ko##*/bin/}) params=[$params] rc=$rc${out:+ out=$out}"
         [ -n "$out" ] && printf '%s\n' "$out"
         if [ "$rc" -ne 0 ]; then
-            if is_misc_mod "$m"; then
-                misc_rc=$rc
+            if [ "$m" != droid_lkm_vendor ] && is_optional_mod "$m"; then
+                optional_rc=$rc
                 log "[$mode] $m failed (rc=$rc), skipped"
                 continue
             fi
@@ -225,8 +227,8 @@ install_with_conf() {
         loaded=$((loaded + 1))
     done
 
-    if [ "$mode" = "manual" ] && [ "$loaded" -eq 0 ] && [ "$misc_rc" -ne 0 ]; then
-        return "$misc_rc"
+    if [ "$mode" = "manual" ] && [ "$loaded" -eq 0 ] && [ "$optional_rc" -ne 0 ]; then
+        return "$optional_rc"
     fi
     if [ "$mode" = "manual" ] && [ "$loaded" -eq 0 ] && [ "$skipped" -gt 0 ]; then
         printf 'already loaded\n'
