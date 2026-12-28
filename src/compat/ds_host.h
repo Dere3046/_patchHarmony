@@ -17,6 +17,13 @@ struct ds_host_hook_impl;
 struct droid_lkm_ns_kind_reg;
 struct user_namespace;
 
+#ifndef DLM_STATUS_CB_T_DEFINED
+#define DLM_STATUS_CB_T_DEFINED
+struct task_struct;
+typedef void (*dlm_status_cb_t)(struct task_struct *task, char *buf,
+				unsigned long *count, unsigned long size);
+#endif
+
 #define DS_HOST_API_MAGIC	0x444c4841U
 #define DS_HOST_API_VER		1U
 
@@ -85,6 +92,8 @@ struct ds_host_api {
 	int (*ns_kind_register)(const struct droid_lkm_ns_kind_reg *kind);
 	void (*ns_kind_unregister)(const struct droid_lkm_ns_kind_reg *kind);
 	void (*pidns_detach_user_ns)(struct user_namespace *uns);
+	int (*status_cb_register)(dlm_status_cb_t cb);
+	void (*status_cb_unregister)(dlm_status_cb_t cb);
 };
 
 const struct ds_host_api *droid_lkm_host_api_v1(void);

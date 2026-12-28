@@ -14,6 +14,13 @@ struct module;
 struct droid_lkm_ns_kind_reg;
 struct user_namespace;
 
+#ifndef DLM_STATUS_CB_T_DEFINED
+#define DLM_STATUS_CB_T_DEFINED
+struct task_struct;
+typedef void (*dlm_status_cb_t)(struct task_struct *task, char *buf,
+				unsigned long *count, unsigned long size);
+#endif
+
 #define DROID_LKM_MISC_API_MAGIC	0x444c4d41U
 #define DROID_LKM_MISC_API_VER		1U
 
@@ -98,6 +105,8 @@ struct droid_lkm_misc_api {
 	void (*ns_kind_unregister)(const struct droid_lkm_ns_kind_reg *kind);
 	void (*pidns_detach_user_ns)(struct user_namespace *uns);
 	bool (*verbose)(void);
+	int (*status_cb_register)(struct module *owner, dlm_status_cb_t cb);
+	void (*status_cb_unregister)(struct module *owner, dlm_status_cb_t cb);
 };
 
 /*

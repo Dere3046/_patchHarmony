@@ -66,6 +66,8 @@ const char *dlm_userns_native_source(void);
 int dlm_ns_kind_register(const struct droid_lkm_ns_kind_reg *kind);
 void dlm_ns_kind_unregister(const struct droid_lkm_ns_kind_reg *kind);
 void dlm_pidns_detach_user_ns(struct user_namespace *uns);
+int dlm_status_cb_register(dlm_status_cb_t cb);
+void dlm_status_cb_unregister(dlm_status_cb_t cb);
 
 void dlm_api_init(void);
 void dlm_api_shutdown(void);

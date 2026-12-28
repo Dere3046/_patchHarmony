@@ -79,7 +79,8 @@ static bool ds_client_api_ops_valid(const struct ds_host_api *api)
 	       api->ti_btf_available && api->ti_struct_size &&
 	       api->ti_member_offset && api->userns_native_source &&
 	       api->ns_kind_register && api->ns_kind_unregister &&
-	       api->pidns_detach_user_ns;
+	       api->pidns_detach_user_ns &&
+	       api->status_cb_register && api->status_cb_unregister;
 }
 
 int ds_client_init(const char *mod_name)
@@ -505,4 +506,23 @@ ds_client_pidns_detach_user_ns(struct user_namespace *uns)
 
 	if (api)
 		api->pidns_detach_user_ns(uns);
+}
+
+__nocfi noinline int ds_client_status_cb_register(dlm_status_cb_t cb)
+{
+	const struct ds_host_api *api = READ_ONCE(ds_client_api);
+
+	if (!api) {
+		return -ENODEV;
+	}
+	return api->status_cb_register(cb);
+}
+
+__nocfi noinline void ds_client_status_cb_unregister(dlm_status_cb_t cb)
+{
+	const struct ds_host_api *api = READ_ONCE(ds_client_api);
+
+	if (api) {
+		api->status_cb_unregister(cb);
+	}
 }

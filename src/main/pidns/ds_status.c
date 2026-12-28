@@ -11,6 +11,8 @@
 #include <linux/pid_namespace.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/mutex.h>
+#include <linux/rcupdate.h>
 
 #include "ds.h"
 #include "ds_ksym.h"
@@ -53,10 +55,14 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_status_wrap(struct seq_file *m,
 
 // insert stays off until init finds the seq_file offsets
 static bool droid_lkm_status_can_insert;
+static bool droid_lkm_status_have_sf;
 static bool droid_lkm_status_seq_bad;
 static u32 droid_lkm_sf_buf, droid_lkm_sf_count, droid_lkm_sf_size;
 static u32 droid_lkm_pid_level_off, droid_lkm_pid_numbers_off;
 static u32 droid_lkm_upid_ns_off, droid_lkm_upid_stride;
+
+static DEFINE_MUTEX(droid_lkm_status_cb_lock);
+static void __rcu *droid_lkm_status_cb;
 
 static __nocfi noinline void droid_lkm_put_str(struct seq_file *m, const char *s)
 {
@@ -218,6 +224,36 @@ static bool droid_lkm_status_insert(struct seq_file *m, struct task_struct *task
 	return true;
 }
 
+static __nocfi noinline void droid_lkm_status_run_cb(struct seq_file *m,
+						     struct task_struct *task)
+{
+	dlm_status_cb_t cb;
+	char *buf;
+	unsigned long *count_ptr;
+	unsigned long count, size;
+
+	if (!droid_lkm_status_have_sf || droid_lkm_status_seq_bad) {
+		return;
+	}
+	if (!rcu_access_pointer(droid_lkm_status_cb)) {
+		return;
+	}
+
+	rcu_read_lock();
+	cb = (dlm_status_cb_t)rcu_dereference(droid_lkm_status_cb);
+	if (cb) {
+		buf = *(char **)((char *)m + droid_lkm_sf_buf);
+		count_ptr = (unsigned long *)((char *)m + droid_lkm_sf_count);
+		count = *count_ptr;
+		size = *(unsigned long *)((char *)m + droid_lkm_sf_size);
+		if (buf && count <= size && size >= PAGE_SIZE &&
+		    size <= (1U << 20)) {
+			cb(task, buf, count_ptr, size);
+		}
+	}
+	rcu_read_unlock();
+}
+
 DROID_LKM_ENTRY __nocfi noinline int droid_lkm_status_wrap(struct seq_file *m,
 					   struct pid_namespace *ns,
 					   struct pid *pid,
@@ -231,11 +267,12 @@ DROID_LKM_ENTRY __nocfi noinline int droid_lkm_status_wrap(struct seq_file *m,
 	if (ret || !task || !pid)
 		return ret;
 
-	if (droid_lkm_status_can_insert &&
-	    droid_lkm_status_insert(m, task, ns, pid))
-		return ret;
+	if (!droid_lkm_status_can_insert ||
+	    !droid_lkm_status_insert(m, task, ns, pid)) {
+		droid_lkm_status_append_block(m, task, ns, pid);
+	}
 
-	droid_lkm_status_append_block(m, task, ns, pid);
+	droid_lkm_status_run_cb(m, task);
 	return ret;
 }
 
@@ -287,6 +324,7 @@ int droid_lkm_status_init(void)
 		droid_lkm_sf_buf = droid_lkm_layout_off(DROID_LKM_F_SEQ_FILE_BUF);
 		droid_lkm_sf_count = droid_lkm_layout_off(DROID_LKM_F_SEQ_FILE_COUNT);
 		droid_lkm_sf_size = droid_lkm_layout_off(DROID_LKM_F_SEQ_FILE_SIZE);
+		droid_lkm_status_have_sf = true;
 		droid_lkm_status_can_insert = !droid_lkm_status_append;
 	}
 
@@ -321,6 +359,55 @@ bool droid_lkm_status_ready(void)
 bool droid_lkm_status_can_insert_pos(void)
 {
 	return droid_lkm_status_can_insert;
+}
+
+int droid_lkm_status_cb_register(dlm_status_cb_t cb)
+{
+	dlm_status_cb_t cur;
+
+	if (!cb) {
+		return -EINVAL;
+	}
+
+	mutex_lock(&droid_lkm_status_cb_lock);
+	cur = (dlm_status_cb_t)rcu_dereference_protected(
+		droid_lkm_status_cb,
+		lockdep_is_held(&droid_lkm_status_cb_lock));
+	if (cur && cur != cb) {
+		mutex_unlock(&droid_lkm_status_cb_lock);
+		return -EBUSY;
+	}
+	rcu_assign_pointer(droid_lkm_status_cb, (void *)cb);
+	mutex_unlock(&droid_lkm_status_cb_lock);
+
+	if (!droid_lkm_status_hooked || !droid_lkm_status_have_sf) {
+		droid_lkm_warn("status callback registered without active seq_file hook\n");
+	}
+	return 0;
+}
+
+void droid_lkm_status_cb_unregister(dlm_status_cb_t cb)
+{
+	dlm_status_cb_t cur;
+	bool cleared = false;
+
+	if (!cb) {
+		return;
+	}
+
+	mutex_lock(&droid_lkm_status_cb_lock);
+	cur = (dlm_status_cb_t)rcu_dereference_protected(
+		droid_lkm_status_cb,
+		lockdep_is_held(&droid_lkm_status_cb_lock));
+	if (cur == cb) {
+		rcu_assign_pointer(droid_lkm_status_cb, NULL);
+		cleared = true;
+	}
+	mutex_unlock(&droid_lkm_status_cb_lock);
+
+	if (cleared) {
+		synchronize_rcu();
+	}
 }
 
 void droid_lkm_status_exit(void)

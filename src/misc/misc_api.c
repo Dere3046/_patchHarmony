@@ -32,12 +32,15 @@ struct dlm_consumer {
 
 static DEFINE_MUTEX(dlm_api_lock);
 static DEFINE_MUTEX(dlm_hook_lock);
+static DEFINE_MUTEX(dlm_status_cb_lock);
 
 static LIST_HEAD(dlm_api_hooks);
 static LIST_HEAD(dlm_api_consumers);
 
 static bool dlm_api_ready;
 static u32 dlm_api_active_mask;
+static dlm_status_cb_t dlm_status_cb_cur;
+static struct module *dlm_status_cb_owner;
 
 static DROID_LKM_ENTRY __nocfi noinline unsigned long
 dlm_api_sym(const char *name)
@@ -363,6 +366,60 @@ static DROID_LKM_ENTRY __nocfi noinline bool dlm_api_verbose(void)
 }
 
 static DROID_LKM_ENTRY __nocfi noinline int
+dlm_api_status_cb_register(struct module *owner, dlm_status_cb_t cb)
+{
+	int ret;
+
+	if (!owner || owner == THIS_MODULE || !cb) {
+		return -EINVAL;
+	}
+
+	mutex_lock(&dlm_status_cb_lock);
+	if (dlm_status_cb_cur &&
+	    (dlm_status_cb_cur != cb || dlm_status_cb_owner != owner)) {
+		mutex_unlock(&dlm_status_cb_lock);
+		return -EBUSY;
+	}
+	ret = ds_client_status_cb_register(cb);
+	if (!ret) {
+		dlm_status_cb_cur = cb;
+		dlm_status_cb_owner = owner;
+	}
+	mutex_unlock(&dlm_status_cb_lock);
+	return ret;
+}
+
+static DROID_LKM_ENTRY __nocfi noinline void
+dlm_api_status_cb_unregister(struct module *owner, dlm_status_cb_t cb)
+{
+	if (!owner || owner == THIS_MODULE || !cb) {
+		return;
+	}
+
+	mutex_lock(&dlm_status_cb_lock);
+	if (dlm_status_cb_owner == owner && dlm_status_cb_cur == cb) {
+		dlm_status_cb_cur = NULL;
+		dlm_status_cb_owner = NULL;
+		ds_client_status_cb_unregister(cb);
+	}
+	mutex_unlock(&dlm_status_cb_lock);
+}
+
+static void dlm_api_cleanup_owner_status_cb(struct module *owner)
+{
+	dlm_status_cb_t cur;
+
+	mutex_lock(&dlm_status_cb_lock);
+	if (dlm_status_cb_owner == owner && dlm_status_cb_cur) {
+		cur = dlm_status_cb_cur;
+		dlm_status_cb_cur = NULL;
+		dlm_status_cb_owner = NULL;
+		ds_client_status_cb_unregister(cur);
+	}
+	mutex_unlock(&dlm_status_cb_lock);
+}
+
+static DROID_LKM_ENTRY __nocfi noinline int
 dlm_api_bind(struct module *owner, u32 feat_mask)
 {
 	struct dlm_consumer *c, *existing;
@@ -419,6 +476,7 @@ dlm_api_unbind(struct module *owner)
 		return false;
 	}
 
+	dlm_api_cleanup_owner_status_cb(owner);
 	droid_lkm_misc_report_clear_owner(owner);
 
 	mutex_lock(&dlm_api_lock);
@@ -471,6 +529,8 @@ static struct droid_lkm_misc_api dlm_api_table = {
 	.ns_kind_unregister	= dlm_api_ns_kind_unregister,
 	.pidns_detach_user_ns	= dlm_api_pidns_detach_user_ns,
 	.verbose		= dlm_api_verbose,
+	.status_cb_register	= dlm_api_status_cb_register,
+	.status_cb_unregister	= dlm_api_status_cb_unregister,
 };
 
 DROID_LKM_ENTRY __nocfi noinline const struct droid_lkm_misc_api *

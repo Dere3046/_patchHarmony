@@ -118,20 +118,17 @@ droid_lkm_xt-y := $(DROID_LKM_XT_BASE_OBJS) \
 	$(DROID_LKM_XT_EXTRA_OBJS) \
 	src/misc/misc_client.o \
 	$(DEPS_OBJS_KallRecon)
-droid_lkm_userns-y := src/misc/userns/userns_mod.o \
-	src/misc/misc_ksym.o \
-	src/misc/misc_layout.o \
-	src/misc/userns/userns_core.o \
-	src/misc/userns/userns_map.o \
-	src/misc/userns/userns_cred.o \
-	src/misc/userns/userns_nsops.o \
-	src/misc/userns/userns_owner.o \
-	src/misc/userns/userns_proc.o \
-	src/misc/userns/userns_ids.o \
-	src/misc/userns/userns_selftest.o \
-	src/misc/userns/userns_captrace.o \
-	src/misc/userns/userns_lsm.o \
-	src/misc/userns/userns_hooks.o \
+droid_lkm_userns-y := src/misc/subuns/subuns_mod.o \
+	src/misc/subuns/subuns_syms.o \
+	src/misc/subuns/subuns_layout.o \
+	src/misc/subuns/subuns_compat.o \
+	src/misc/subuns/subuns_mem.o \
+	src/misc/subuns/subuns_exec.o \
+	src/misc/subuns/subuns_fs.o \
+	src/misc/subuns/subuns_world.o \
+	src/misc/subuns/subuns_proc.o \
+	src/misc/subuns/subuns_status.o \
+	src/misc/subuns/subuns_hook.o \
 	src/misc/misc_client.o \
 	$(DEPS_OBJS_KallRecon)
 
@@ -205,7 +202,7 @@ ccflags-y += -Wno-declaration-after-statement
 ccflags-y += -Wno-unused-function
 ccflags-y += -Wno-strict-prototypes
 ccflags-y += -I$(src)/src -I$(src)/src/compat/vendor -I$(src)/src/devtmpfs
-ccflags-y += -I$(src)/src/misc -I$(src)/src/misc/xt -I$(src)/src/misc/userns
+ccflags-y += -I$(src)/src/misc -I$(src)/src/misc/xt -I$(src)/src/misc/subuns
 ccflags-y += -I$(src)/src/hook -I$(src)/src/compat
 ccflags-y += -I$(src)/src/main/core -I$(src)/src/main/slot -I$(src)/src/main/pidns
 ccflags-y += -I$(src)/src/main/ipcns -I$(src)/src/main/ipcns/sysv

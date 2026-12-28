@@ -99,7 +99,8 @@ static bool dlm_client_api_ops_valid(const struct droid_lkm_misc_api *api)
 	       api->ti_struct_size && api->ti_member_offset &&
 	       api->report && api->report_live && api->report_count &&
 	       api->userns_native_source && api->ns_kind_register &&
-	       api->ns_kind_unregister && api->pidns_detach_user_ns;
+	       api->ns_kind_unregister && api->pidns_detach_user_ns &&
+	       api->status_cb_register && api->status_cb_unregister;
 }
 
 int dlm_client_init(const char *mod_name, u32 feat_mask)
@@ -376,4 +377,19 @@ dlm_pidns_detach_user_ns(struct user_namespace *uns)
 {
 	if (dlm_api)
 		dlm_api->pidns_detach_user_ns(uns);
+}
+
+__nocfi noinline int dlm_status_cb_register(dlm_status_cb_t cb)
+{
+	if (!dlm_api) {
+		return -ENODEV;
+	}
+	return dlm_api->status_cb_register(THIS_MODULE, cb);
+}
+
+__nocfi noinline void dlm_status_cb_unregister(dlm_status_cb_t cb)
+{
+	if (dlm_api) {
+		dlm_api->status_cb_unregister(THIS_MODULE, cb);
+	}
 }

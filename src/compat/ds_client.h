@@ -93,5 +93,7 @@ const char *ds_client_userns_native_source(void);
 int ds_client_ns_kind_register(const struct droid_lkm_ns_kind_reg *kind);
 void ds_client_ns_kind_unregister(const struct droid_lkm_ns_kind_reg *kind);
 void ds_client_pidns_detach_user_ns(struct user_namespace *uns);
+int ds_client_status_cb_register(dlm_status_cb_t cb);
+void ds_client_status_cb_unregister(dlm_status_cb_t cb);
 
 #endif

@@ -22,6 +22,7 @@
 #include "hk.h"
 #include "hk_patch.h"
 #include "main/pidns/ds_proc.h"
+#include "main/pidns/ds_status.h"
 #include "type_info.h"
 
 struct ds_host_hook_impl {
@@ -443,6 +444,18 @@ ds_host_api_pidns_detach_user_ns(struct user_namespace *uns)
 	droid_lkm_pidns_detach_user_ns(uns);
 }
 
+static DROID_LKM_ENTRY __nocfi noinline int
+ds_host_api_status_cb_register(dlm_status_cb_t cb)
+{
+	return droid_lkm_status_cb_register(cb);
+}
+
+static DROID_LKM_ENTRY __nocfi noinline void
+ds_host_api_status_cb_unregister(dlm_status_cb_t cb)
+{
+	droid_lkm_status_cb_unregister(cb);
+}
+
 static DROID_LKM_ENTRY __nocfi noinline bool
 ds_host_api_layout_init(struct ds_compat_layout *l)
 {
@@ -573,6 +586,8 @@ static struct ds_host_api ds_host_api_table = {
 	.ns_kind_register	= ds_host_api_ns_kind_register,
 	.ns_kind_unregister	= ds_host_api_ns_kind_unregister,
 	.pidns_detach_user_ns	= ds_host_api_pidns_detach_user_ns,
+	.status_cb_register	= ds_host_api_status_cb_register,
+	.status_cb_unregister	= ds_host_api_status_cb_unregister,
 };
 
 DROID_LKM_ENTRY __nocfi noinline const struct ds_host_api *
