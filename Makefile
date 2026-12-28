@@ -23,8 +23,11 @@ VENDOR_VER := $(shell sed -n 's/.*UTS_RELEASE "\([0-9]*\.[0-9]*\).*/\1/p' \
 VENDOR_OPT := $(strip $(if $(filter 5.10 5.15 6.1 6.6 6.12 6.18,$(VENDOR_VER)),m,))
 DROID_LKM_XT_EXTRA ?= 0
 MISC_OPT := $(VENDOR_OPT)
+# 暂时不考虑添加5.10支持
+USERNS_OPT := $(strip $(if $(filter 5.15 6.1 6.6 6.12 6.18,$(VENDOR_VER)),m,))
 obj-$(VENDOR_OPT) += droid_lkm_vendor.o droid_lkm_devtmpfs.o
-obj-$(MISC_OPT) += droid_lkm_misc.o droid_lkm_xt.o droid_lkm_userns.o
+obj-$(MISC_OPT) += droid_lkm_misc.o droid_lkm_xt.o
+obj-$(USERNS_OPT) += droid_lkm_userns.o
 droid_lkm_vendor-y := src/compat/vendor/compat_main.o \
 	src/compat/vendor/ghost.o \
 	src/compat/vendor/ddl_hit.o \

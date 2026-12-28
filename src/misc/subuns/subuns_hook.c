@@ -1702,6 +1702,10 @@ static bool subuns_handle_setns_userns(subuns_invoke_t orig_invoke,
 	    ((regs->regs[1] & CLONE_NEWUSER) == 0 && regs->regs[1] != 0)) {
 		return false;
 	}
+	if (subuns_proc_is_host_userns_fd((int)regs->regs[0])) {
+		regs->regs[0] = (u64)(is_guest ? -EPERM : -EINVAL);
+		return true;
+	}
 	if (!subuns_proc_get_userns_id((int)regs->regs[0], &uid_ns)) {
 		return false;
 	}
@@ -1818,15 +1822,15 @@ static __nocfi void subuns_invoke_syscall_inner(struct pt_regs *regs,
 					       syscall_table)) {
 			return;
 		}
+		if (subuns_proc_try_intercept(regs, scno)) {
+			return;
+		}
+		if (scno == __NR_setns &&
+		    subuns_handle_setns_userns(orig_invoke, regs, scno,
+					       sc_nr, syscall_table, false)) {
+			return;
+		}
 		if (atomic_read(&g_guest_count) > 0) {
-			if (subuns_proc_try_intercept(regs, scno)) {
-				return;
-			}
-			if (subuns_handle_setns_userns(orig_invoke, regs, scno,
-						       sc_nr, syscall_table,
-						       false)) {
-				return;
-			}
 			if (subuns_handle_ioctl_ns_get_userns(regs, scno,
 							      false)) {
 				return;

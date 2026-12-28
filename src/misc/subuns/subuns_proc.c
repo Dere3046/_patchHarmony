@@ -5,6 +5,7 @@
 
 #include <linux/anon_inodes.h>
 #include <linux/cred.h>
+#include <linux/dcache.h>
 #include <linux/errno.h>
 #include <linux/fcntl.h>
 #include <linux/file.h>
@@ -46,6 +47,9 @@
 #ifndef W_OK
 #define W_OK 2
 #endif
+#define SUBUNS_INIT_USER_INO		0xEFFFFFFDU
+#define SUBUNS_INIT_MAP_LINE		"         0          0 4294967295\n"
+#define SUBUNS_HOST_UCOUNT_VAL		"4096\n"
 
 struct subuns_sysctl_entry {
 	const char *path;
@@ -74,6 +78,7 @@ struct subuns_proc_priv {
 	u32 opener_userns_id;
 	u64 opener_cap_eff;
 	bool opener_is_root;
+	bool is_host;
 };
 
 enum subuns_proc_kind {
@@ -228,6 +233,13 @@ static ssize_t subuns_proc_map_read(struct file *filp, char __user *ubuf,
 	if (!p) {
 		return -EINVAL;
 	}
+	if (p->is_host) {
+		const char *text = (p->kind == SUBUNS_PROC_SETGROUPS) ?
+				   "allow\n" : SUBUNS_INIT_MAP_LINE;
+
+		return simple_read_from_buffer(ubuf, count, ppos,
+					       text, strlen(text));
+	}
 	memset(&req, 0, sizeof(req));
 	req.task_id = p->target_id;
 	req.buf_cap = SU_MAP_BUF_SIZE;
@@ -258,6 +270,23 @@ static ssize_t subuns_proc_map_write(struct file *filp, const char __user *ubuf,
 	(void)ppos;
 	if (!p || count == 0 || count >= SU_MAP_BUF_SIZE) {
 		return -EINVAL;
+	}
+	if (p->is_host) {
+		char kbuf[16];
+
+		if (p->kind != SUBUNS_PROC_SETGROUPS ||
+		    count >= sizeof(kbuf)) {
+			return -EPERM;
+		}
+		if (copy_from_user(kbuf, ubuf, count)) {
+			return -EFAULT;
+		}
+		kbuf[count] = '\0';
+		if (strcmp(kbuf, "allow") == 0 ||
+		    strcmp(kbuf, "allow\n") == 0) {
+			return (ssize_t)count;
+		}
+		return -EPERM;
 	}
 	memset(&req, 0, sizeof(req));
 	req.task_id = p->target_id;
@@ -314,6 +343,11 @@ static ssize_t subuns_proc_sysctl_read(struct file *filp, char __user *ubuf,
 	    p->sysctl_idx >= SU_UCOUNT_MAX) {
 		return -EINVAL;
 	}
+	if (p->is_host) {
+		return simple_read_from_buffer(ubuf, count, ppos,
+					       SUBUNS_HOST_UCOUNT_VAL,
+					       strlen(SUBUNS_HOST_UCOUNT_VAL));
+	}
 	memset(&req, 0, sizeof(req));
 	req.op = SU_CTL_UCOUNT_READ;
 	req.task_id = p->target_id;
@@ -342,6 +376,9 @@ static ssize_t subuns_proc_sysctl_write(struct file *filp,
 	    p->sysctl_idx >= SU_UCOUNT_MAX ||
 	    count == 0 || count >= 32) {
 		return -EINVAL;
+	}
+	if (p->is_host) {
+		return -EACCES;
 	}
 	memset(&req, 0, sizeof(req));
 	req.op = SU_CTL_UCOUNT_WRITE;
@@ -372,6 +409,34 @@ static long subuns_proc_userns_ioctl(struct file *filp, unsigned int cmd,
 
 	if (!p || p->kind != SUBUNS_PROC_USERNS) {
 		return -EINVAL;
+	}
+	if (p->is_host) {
+		uid_t owner_uid = 0;
+
+		switch (cmd) {
+		case NS_GET_NSTYPE:
+			return CLONE_NEWUSER;
+		case NS_GET_USERNS:
+		case NS_GET_PARENT:
+			return -EPERM;
+		case NS_GET_OWNER_UID:
+			if (subuns_is_guest_task(current)) {
+				memset(&req, 0, sizeof(req));
+				req.op = SU_CTL_TRANSLATE_UID;
+				req.task_id = (u64)(unsigned long)current;
+				req.out_u32[0] = 0;
+				req.out_u32[1] = 0;
+				if (subuns_ctl_call(&req) == 0) {
+					owner_uid = (uid_t)req.out_u32[0];
+				}
+			}
+			if (put_user(owner_uid, (uid_t __user *)arg)) {
+				return -EFAULT;
+			}
+			return 0;
+		default:
+			return -ENOTTY;
+		}
 	}
 
 	switch (cmd) {
@@ -472,10 +537,33 @@ bool __nocfi subuns_proc_get_userns_id(int fd, u32 *id_out)
 	}
 	if (filp->f_op == &g_proc_userns_fops && filp->private_data) {
 		p = filp->private_data;
-		if (id_out) {
-			*id_out = p->userns_id;
+		if (!p->is_host && p->userns_id > 0U) {
+			if (id_out) {
+				*id_out = p->userns_id;
+			}
+			ok = true;
 		}
-		ok = true;
+	}
+	subuns_ks.fput(filp);
+	return ok;
+}
+
+bool __nocfi subuns_proc_is_host_userns_fd(int fd)
+{
+	struct file *filp;
+	struct subuns_proc_priv *p;
+	bool ok = false;
+
+	if (!subuns_ks.fget || !subuns_ks.fput || fd < 0) {
+		return false;
+	}
+	filp = subuns_ks.fget((unsigned int)fd);
+	if (!filp) {
+		return false;
+	}
+	if (filp->f_op == &g_proc_userns_fops && filp->private_data) {
+		p = filp->private_data;
+		ok = p->is_host;
 	}
 	subuns_ks.fput(filp);
 	return ok;
@@ -502,9 +590,49 @@ static bool subuns_proc_open_allowed(u64 target_id, u32 target_host_uid,
 	return false;
 }
 
+static bool __nocfi subuns_proc_resolve_rel_path(int dfd, char *path,
+						   size_t cap)
+{
+	struct file *f;
+	char dbuf[128];
+	char *dir;
+	size_t dlen;
+	size_t plen;
+
+	if (dfd < 0 || !subuns_ks.fget || !subuns_ks.fput) {
+		return false;
+	}
+	if (strcmp(path, "user") != 0 && strcmp(path, "uid_map") != 0 &&
+	    strcmp(path, "gid_map") != 0 && strcmp(path, "projid_map") != 0 &&
+	    strcmp(path, "setgroups") != 0) {
+		return false;
+	}
+	f = subuns_ks.fget((unsigned int)dfd);
+	if (!f) {
+		return false;
+	}
+	dir = d_path(&f->f_path, dbuf, sizeof(dbuf));
+	if (IS_ERR(dir) || strncmp(dir, "/proc/", 6) != 0) {
+		subuns_ks.fput(f);
+		return false;
+	}
+	dlen = strlen(dir);
+	plen = strlen(path);
+	if (dlen + 1 + plen >= cap) {
+		subuns_ks.fput(f);
+		return false;
+	}
+	memmove(path + dlen + 1, path, plen + 1);
+	memcpy(path, dir, dlen);
+	path[dlen] = '/';
+	subuns_ks.fput(f);
+	return true;
+}
+
 static bool __nocfi subuns_proc_parse_path(const char *path, u64 *target_id_out,
 					   u32 *target_uid_out, u32 *kind_out,
-					   u32 *sysctl_idx_out)
+					   u32 *sysctl_idx_out,
+					   bool *target_is_host_out)
 {
 	const char *p;
 	const char *slash;
@@ -514,15 +642,14 @@ static bool __nocfi subuns_proc_parse_path(const char *path, u64 *target_id_out,
 	if (strncmp(path, "/proc/sys/user/", 15) == 0) {
 		size_t i;
 
-		if (!subuns_is_guest_task(current)) {
-			return false;
-		}
 		for (i = 0; i < ARRAY_SIZE(g_proc_sysctls); i++) {
 			if (strcmp(path, g_proc_sysctls[i].path) == 0) {
 				*target_id_out = (u64)(unsigned long)current;
 				*target_uid_out = 0;
 				*kind_out = SUBUNS_PROC_SYSCTL;
 				*sysctl_idx_out = (u32)i;
+				*target_is_host_out =
+					!subuns_is_guest_task(current);
 				return true;
 			}
 		}
@@ -578,20 +705,21 @@ static bool __nocfi subuns_proc_parse_path(const char *path, u64 *target_id_out,
 		task = subuns_ks.find_task_by_vpid(pid);
 	}
 
-	if (!task || !subuns_is_guest_task(task)) {
+	if (!task) {
 		rcu_read_unlock();
 		return false;
 	}
 	*target_id_out = (u64)(unsigned long)task;
 	*target_uid_out = from_kuid(&init_user_ns, task_uid(task));
 	*kind_out = kind;
+	*target_is_host_out = !subuns_is_guest_task(task);
 	rcu_read_unlock();
 	return true;
 }
 
 static long __nocfi subuns_proc_open_virtual(u64 target_id, u32 target_host_uid,
 					     u32 kind, u32 sysctl_idx,
-					     int flags)
+					     int flags, bool target_is_host)
 {
 	struct subuns_proc_priv *priv;
 	struct su_ctl_req req;
@@ -605,6 +733,10 @@ static long __nocfi subuns_proc_open_virtual(u64 target_id, u32 target_host_uid,
 	if (kind == SUBUNS_PROC_SYSCTL) {
 		if (acc == 3) {
 			return -EINVAL;
+		}
+		if (acc != O_RDONLY && target_is_host &&
+		    from_kuid(&init_user_ns, current_euid()) != 0U) {
+			return -EACCES;
 		}
 	} else if (kind != SUBUNS_PROC_USERNS) {
 		if (acc == 3) {
@@ -624,6 +756,7 @@ static long __nocfi subuns_proc_open_virtual(u64 target_id, u32 target_host_uid,
 	priv->target_id = target_id;
 	priv->kind = kind;
 	priv->sysctl_idx = sysctl_idx;
+	priv->is_host = target_is_host;
 
 	if (kind == SUBUNS_PROC_SYSCTL) {
 		if (sysctl_idx >= ARRAY_SIZE(g_proc_sysctls)) {
@@ -634,42 +767,53 @@ static long __nocfi subuns_proc_open_virtual(u64 target_id, u32 target_host_uid,
 		name = g_proc_sysctls[sysctl_idx].path + 15;
 		open_flags = (flags & O_CLOEXEC) | acc;
 	} else if (kind == SUBUNS_PROC_USERNS) {
-		memset(&req, 0, sizeof(req));
-		req.op = SU_CTL_GET_USERNS_INFO;
-		req.task_id = target_id;
-		req.parent_id = subuns_is_guest_task(current) ?
-				(u64)(unsigned long)current : 0;
-		if (subuns_ctl_call(&req) < 0) {
-			kfree(priv);
-			return -ENOENT;
+		if (target_is_host) {
+			priv->userns_id = 0;
+			priv->inum = SUBUNS_INIT_USER_INO;
+		} else {
+			memset(&req, 0, sizeof(req));
+			req.op = SU_CTL_GET_USERNS_INFO;
+			req.task_id = target_id;
+			req.parent_id = subuns_is_guest_task(current) ?
+					(u64)(unsigned long)current : 0;
+			if (subuns_ctl_call(&req) < 0) {
+				kfree(priv);
+				return -ENOENT;
+			}
+			priv->userns_id = req.out_u32[0];
+			priv->inum = req.out_u32[1];
 		}
-		priv->userns_id = req.out_u32[0];
-		priv->inum = req.out_u32[1];
 		fops = &g_proc_userns_fops;
 		name = "user";
 		open_flags = (flags & O_CLOEXEC) | O_RDONLY;
 	} else {
-		priv->opener_uid = from_kuid(&init_user_ns, current_uid());
-		priv->opener_gid = from_kgid(&init_user_ns, current_gid());
-		priv->opener_is_root = (priv->opener_uid == 0);
-		if (subuns_is_guest_task(current)) {
-			priv->opener_task_id = (u64)(unsigned long)current;
-			memset(&req, 0, sizeof(req));
-			req.op = SU_CTL_GET_USERNS_INFO;
-			req.task_id = priv->opener_task_id;
-			if (subuns_ctl_call(&req) >= 0) {
-				priv->opener_userns_id = req.out_u32[0];
-			}
-			memset(&req, 0, sizeof(req));
-			req.op = SU_CTL_SYSCALL;
-			req.scno = __NR_capget;
-			req.task_id = priv->opener_task_id;
-			req.host_uid = priv->opener_uid;
-			req.host_gid = priv->opener_gid;
-			if (subuns_ctl_call(&req) >= 0 && req.ret == 0) {
-				priv->opener_cap_eff =
-					((u64)req.out_u32[3] << 32) |
-					(u64)req.out_u32[0];
+		if (!target_is_host) {
+			priv->opener_uid = from_kuid(&init_user_ns,
+						     current_uid());
+			priv->opener_gid = from_kgid(&init_user_ns,
+						     current_gid());
+			priv->opener_is_root = (priv->opener_uid == 0);
+			if (subuns_is_guest_task(current)) {
+				priv->opener_task_id =
+					(u64)(unsigned long)current;
+				memset(&req, 0, sizeof(req));
+				req.op = SU_CTL_GET_USERNS_INFO;
+				req.task_id = priv->opener_task_id;
+				if (subuns_ctl_call(&req) >= 0) {
+					priv->opener_userns_id = req.out_u32[0];
+				}
+				memset(&req, 0, sizeof(req));
+				req.op = SU_CTL_SYSCALL;
+				req.scno = __NR_capget;
+				req.task_id = priv->opener_task_id;
+				req.host_uid = priv->opener_uid;
+				req.host_gid = priv->opener_gid;
+				if (subuns_ctl_call(&req) >= 0 &&
+				    req.ret == 0) {
+					priv->opener_cap_eff =
+						((u64)req.out_u32[3] << 32) |
+						(u64)req.out_u32[0];
+				}
 			}
 		}
 		fops = &g_proc_map_fops;
@@ -688,14 +832,76 @@ static long __nocfi subuns_proc_open_virtual(u64 target_id, u32 target_host_uid,
 	return fd;
 }
 
+static void subuns_proc_translate_pair(u64 reader_id, u32 *uid, u32 *gid)
+{
+	struct su_ctl_req req;
+
+	if (!reader_id) {
+		return;
+	}
+	memset(&req, 0, sizeof(req));
+	req.op = SU_CTL_TRANSLATE_UID;
+	req.task_id = reader_id;
+	req.out_u32[0] = *uid;
+	req.out_u32[1] = *gid;
+	if (subuns_ctl_call(&req) == 0) {
+		*uid = req.out_u32[0];
+		*gid = req.out_u32[1];
+	} else {
+		*uid = 65534U;
+		*gid = 65534U;
+	}
+}
+
+static long subuns_proc_write_stat(struct pt_regs *regs, unsigned int scno,
+				   u32 ino, u32 mode, u32 uid, u32 gid)
+{
+	if (scno == __NR_newfstatat) {
+		struct stat st;
+
+		memset(&st, 0, sizeof(st));
+		st.st_ino = ino;
+		st.st_mode = mode;
+		st.st_nlink = 1;
+		st.st_uid = uid;
+		st.st_gid = gid;
+		if (copy_to_user((void __user *)regs->regs[2],
+				 &st, sizeof(st))) {
+			return -EFAULT;
+		}
+		return 0;
+	}
+	if (scno == __NR_statx) {
+		struct statx stx;
+
+		memset(&stx, 0, sizeof(stx));
+		stx.stx_mask = STATX_TYPE | STATX_MODE | STATX_INO |
+			       STATX_UID | STATX_GID | STATX_NLINK;
+		stx.stx_ino = ino;
+		stx.stx_mode = mode;
+		stx.stx_nlink = 1;
+		stx.stx_uid = uid;
+		stx.stx_gid = gid;
+		if (copy_to_user((void __user *)regs->regs[4],
+				 &stx, sizeof(stx))) {
+			return -EFAULT;
+		}
+		return 0;
+	}
+	return -ENOSYS;
+}
+
 bool subuns_proc_try_intercept(struct pt_regs *regs, unsigned int scno)
 {
 	const char __user *upath;
 	char path[128];
 	u64 target_id = 0;
+	u64 reader_id;
 	u32 target_host_uid = 0;
 	u32 kind = 0;
 	u32 sysctl_idx = 0;
+	bool target_is_host = false;
+	bool no_follow = false;
 	long len;
 
 	if (scno != __NR_openat && scno != __NR_openat2 &&
@@ -712,8 +918,14 @@ bool subuns_proc_try_intercept(struct pt_regs *regs, unsigned int scno)
 	if (len <= 0 || len >= (long)sizeof(path)) {
 		return false;
 	}
+	if (path[0] != '/') {
+		if (!subuns_proc_resolve_rel_path((int)regs->regs[0], path,
+						  sizeof(path))) {
+			return false;
+		}
+	}
 	if (!subuns_proc_parse_path(path, &target_id, &target_host_uid,
-				    &kind, &sysctl_idx)) {
+				    &kind, &sysctl_idx, &target_is_host)) {
 		return false;
 	}
 
@@ -722,7 +934,8 @@ bool subuns_proc_try_intercept(struct pt_regs *regs, unsigned int scno)
 							      target_host_uid,
 							      kind,
 							      sysctl_idx,
-							      (int)regs->regs[2]);
+							      (int)regs->regs[2],
+							      target_is_host);
 		return true;
 	}
 	if (scno == __NR_openat2) {
@@ -742,7 +955,8 @@ bool subuns_proc_try_intercept(struct pt_regs *regs, unsigned int scno)
 							      target_host_uid,
 							      kind,
 							      sysctl_idx,
-							      (int)how_flags);
+							      (int)how_flags,
+							      target_is_host);
 		return true;
 	}
 	if (scno == __NR_faccessat || scno == __NR_faccessat2) {
@@ -750,11 +964,19 @@ bool subuns_proc_try_intercept(struct pt_regs *regs, unsigned int scno)
 
 		if (mode & X_OK) {
 			regs->regs[0] = (u64)-EACCES;
-		} else if ((mode & W_OK) &&
-			   (kind == SUBUNS_PROC_USERNS ||
-			    (kind != SUBUNS_PROC_SYSCTL &&
-			     !subuns_proc_open_allowed(target_id,
-						       target_host_uid, kind)))) {
+		} else if (kind == SUBUNS_PROC_USERNS && (mode & W_OK)) {
+			regs->regs[0] = (u64)-EACCES;
+		} else if (kind == SUBUNS_PROC_SYSCTL && (mode & W_OK)) {
+			if (target_is_host &&
+			    from_kuid(&init_user_ns, current_euid()) == 0U) {
+				regs->regs[0] = 0;
+			} else {
+				regs->regs[0] = (u64)-EACCES;
+			}
+		} else if (kind != SUBUNS_PROC_USERNS &&
+			   kind != SUBUNS_PROC_SYSCTL && (mode & W_OK) &&
+			   !subuns_proc_open_allowed(target_id,
+						     target_host_uid, kind)) {
 			regs->regs[0] = (u64)-EACCES;
 		} else {
 			regs->regs[0] = 0;
@@ -762,76 +984,55 @@ bool subuns_proc_try_intercept(struct pt_regs *regs, unsigned int scno)
 		return true;
 	}
 
+	reader_id = subuns_is_guest_task(current) ?
+		    (u64)(unsigned long)current : 0;
+
 	if (kind == SUBUNS_PROC_SYSCTL) {
-		struct su_ctl_req req;
-		u32 uid = 65534U;
-		u32 gid = 65534U;
+		u32 uid = 0U;
+		u32 gid = 0U;
 		u32 ino = 0xf0ffff00U + sysctl_idx;
 
-		memset(&req, 0, sizeof(req));
-		req.op = SU_CTL_TRANSLATE_UID;
-		req.task_id = target_id;
-		req.out_u32[0] = 0;
-		req.out_u32[1] = 0;
-		if (subuns_ctl_call(&req) == 0) {
-			uid = req.out_u32[0];
-			gid = req.out_u32[1];
+		if (!target_is_host) {
+			subuns_proc_translate_pair(target_id, &uid, &gid);
 		}
-		if (scno == __NR_newfstatat) {
-			struct stat st;
-
-			memset(&st, 0, sizeof(st));
-			st.st_ino = ino;
-			st.st_mode = S_IFREG | 0644;
-			st.st_nlink = 1;
-			st.st_uid = uid;
-			st.st_gid = gid;
-			if (copy_to_user((void __user *)regs->regs[2],
-					 &st, sizeof(st))) {
-				regs->regs[0] = (u64)-EFAULT;
-			} else {
-				regs->regs[0] = 0;
-			}
-			return true;
-		}
-		if (scno == __NR_statx) {
-			struct statx stx;
-
-			memset(&stx, 0, sizeof(stx));
-			stx.stx_mask = STATX_TYPE | STATX_MODE | STATX_INO |
-				       STATX_UID | STATX_GID | STATX_NLINK;
-			stx.stx_ino = ino;
-			stx.stx_mode = S_IFREG | 0644;
-			stx.stx_nlink = 1;
-			stx.stx_uid = uid;
-			stx.stx_gid = gid;
-			if (copy_to_user((void __user *)regs->regs[4],
-					 &stx, sizeof(stx))) {
-				regs->regs[0] = (u64)-EFAULT;
-			} else {
-				regs->regs[0] = 0;
-			}
+		if (scno == __NR_newfstatat || scno == __NR_statx) {
+			regs->regs[0] = (u64)subuns_proc_write_stat(
+				regs, scno, ino, S_IFREG | 0644, uid, gid);
 			return true;
 		}
 		return false;
 	}
 
 	if (kind == SUBUNS_PROC_USERNS) {
-		struct su_ctl_req req;
+		u32 inum = SUBUNS_INIT_USER_INO;
+		u32 uid = 0U;
+		u32 gid = 0U;
 
-		memset(&req, 0, sizeof(req));
-		req.op = SU_CTL_GET_USERNS_INFO;
-		req.task_id = target_id;
-		req.parent_id = subuns_is_guest_task(current) ?
-				(u64)(unsigned long)current : 0;
-		if (subuns_ctl_call(&req) < 0) {
-			regs->regs[0] = (u64)-ENOENT;
-			return true;
+		if (target_is_host) {
+			if (reader_id) {
+				subuns_proc_translate_pair(reader_id, &uid,
+							   &gid);
+			}
+		} else {
+			struct su_ctl_req req;
+
+			memset(&req, 0, sizeof(req));
+			req.op = SU_CTL_GET_USERNS_INFO;
+			req.task_id = target_id;
+			req.parent_id = reader_id;
+			if (subuns_ctl_call(&req) < 0) {
+				regs->regs[0] = (u64)-ENOENT;
+				return true;
+			}
+			inum = req.out_u32[1];
+			uid = req.out_u32[2];
+			gid = req.out_u32[3];
 		}
+
 		if (scno == __NR_readlinkat) {
 			char linkbuf[64];
 			int l = snprintf(linkbuf, sizeof(linkbuf),
-					 "user:[%u]", req.out_u32[1]);
+					 "user:[%u]", inum);
 			size_t ulen = (size_t)regs->regs[3];
 
 			if (ulen > (size_t)l) {
@@ -845,42 +1046,34 @@ bool subuns_proc_try_intercept(struct pt_regs *regs, unsigned int scno)
 			}
 			return true;
 		}
-		if (scno == __NR_newfstatat) {
-			struct stat st;
-
-			memset(&st, 0, sizeof(st));
-			st.st_ino = req.out_u32[1];
-			st.st_mode = S_IFREG | 0444;
-			st.st_nlink = 1;
-			st.st_uid = req.out_u32[2];
-			st.st_gid = req.out_u32[3];
-			if (copy_to_user((void __user *)regs->regs[2],
-					 &st, sizeof(st))) {
-				regs->regs[0] = (u64)-EFAULT;
+		if (scno == __NR_newfstatat || scno == __NR_statx) {
+			if (scno == __NR_newfstatat) {
+				no_follow = ((int)regs->regs[3] &
+					     AT_SYMLINK_NOFOLLOW) != 0;
 			} else {
-				regs->regs[0] = 0;
+				no_follow = ((int)regs->regs[2] &
+					     AT_SYMLINK_NOFOLLOW) != 0;
 			}
+			regs->regs[0] = (u64)subuns_proc_write_stat(
+				regs, scno, inum,
+				no_follow ? (S_IFLNK | 0777) : (S_IFREG | 0444),
+				uid, gid);
 			return true;
 		}
-		if (scno == __NR_statx) {
-			struct statx stx;
+		return false;
+	}
 
-			memset(&stx, 0, sizeof(stx));
-			stx.stx_mask = STATX_TYPE | STATX_MODE | STATX_INO |
-				       STATX_UID | STATX_GID | STATX_NLINK;
-			stx.stx_ino = req.out_u32[1];
-			stx.stx_mode = S_IFREG | 0444;
-			stx.stx_nlink = 1;
-			stx.stx_uid = req.out_u32[2];
-			stx.stx_gid = req.out_u32[3];
-			if (copy_to_user((void __user *)regs->regs[4],
-					 &stx, sizeof(stx))) {
-				regs->regs[0] = (u64)-EFAULT;
-			} else {
-				regs->regs[0] = 0;
-			}
-			return true;
+	if (scno == __NR_newfstatat || scno == __NR_statx) {
+		u32 uid = target_host_uid;
+		u32 gid = target_host_uid;
+
+		if (reader_id) {
+			subuns_proc_translate_pair(reader_id, &uid, &gid);
 		}
+		regs->regs[0] = (u64)subuns_proc_write_stat(
+			regs, scno, 0xf0fffe00U + kind,
+			S_IFREG | 0644, uid, gid);
+		return true;
 	}
 
 	return false;

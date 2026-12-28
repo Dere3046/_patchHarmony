@@ -146,6 +146,9 @@ jobs:
                       mf = json.loads(zf.read(f"bin/{kmi}/manifest.json"))
                       mfiles = {m["file"] for m in mf["modules"]}
                       for mod in core_mods:
+                          # 暂时不考虑添加5.10支持
+                          if mod == "droid_lkm_userns.ko" and kmi.endswith("-5.10"):
+                              continue
                           assert f"bin/{kmi}/{mod}" in names, f"missing {mod} in {zp} {kmi}"
                           assert mod in mfiles, f"manifest missing {mod} in {zp} {kmi}"
               print(f"VERIFIED {zp}")
