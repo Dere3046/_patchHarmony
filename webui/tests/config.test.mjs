@@ -240,3 +240,18 @@ test('unloadedSelectedModules tracks incremental vendor, misc host and extension
   assert.deepEqual(unloadedSelectedModules(s, old, form.modules), []);
   assert.deepEqual(unloadedSelectedModules(s, kmi, ['droid_lkm', misc, xt]), []);
 });
+
+test('network modules can be selected alone and stay scoped to the current KMI', () => {
+  const s = parseStatusOutput([
+    '###PHDROID:meta###', 'kmi=' + kmi,
+    '###PHDROID:kmis###', old, kmi,
+    '###PHDROID:kos###', old + '/macvlan.ko', kmi + '/ip6table_nat.ko', kmi + '/macvlan.ko'
+  ].join('\n'));
+  const form = readForm(s, 'main');
+  assert.deepEqual(form.modules, ['ip6table_nat', 'macvlan']);
+  const disabled = setModule(form, 'ip6table_nat', false);
+  assert.deepEqual(disabled.modules, ['macvlan']);
+  const restored = setModule(disabled, 'ip6table_nat', true);
+  assert.equal(serializeForm(s, restored, 'main'), 'kmi=' + kmi + '\nmodules=macvlan ip6table_nat');
+  assert.deepEqual(unloadedSelectedModules(s, old, restored.modules), ['macvlan']);
+});

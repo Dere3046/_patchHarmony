@@ -12,9 +12,9 @@ import {
   type ConfigForm,
   type MiscOrderIssue
 } from '../api/config';
-import { hasKo, MISC_EXTENSION_MODULES, MODULES } from '../api/parser';
+import { hasKo, MISC_EXTENSION_MODULES, MODULES, NETWORK_MODULES, PARAM_MODULES } from '../api/parser';
 import { getLangStrings, PARAMS_SCHEMA } from '../i18n';
-import type { Lang, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
+import type { Lang, ModuleName, ParamModule, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
 import { CloseIcon } from './Icons';
 import { KmiSelect } from './KmiSelect';
 import { MduiSegmentedGroup, MduiSwitch } from './MduiControls';
@@ -80,7 +80,7 @@ export function ParamsPage({
     }
   };
   const onSelectKmi = (kmi: string) => onChange({ ...form, kmi });
-  const changeParam = (mod: ModuleName) => (key: string, val: string) => {
+  const changeParam = (mod: ParamModule) => (key: string, val: string) => {
     const next = { ...values[mod], [key]: val };
     if (mod === 'droid_lkm' && key === 'pid_impl' && val !== 'native') next.nsproxy = '0';
     onChange({ ...form, values: { ...values, [mod]: next } });
@@ -271,6 +271,19 @@ export function ParamsPage({
               </div>
             );
           })}
+        {NETWORK_MODULES.filter(available).map((mod) => (
+          <div className="row" key={mod}>
+            <div className="row-info">
+              <div className="row-label">{mod} {loadedBadge(isModuleLoaded(snapshot, mod))}</div>
+              <div className="row-desc">{dict.networkMods[mod]}</div>
+            </div>
+            <MduiSwitch
+              checked={modules.includes(mod)}
+              disabled={busy}
+              onChange={(on) => onChange(setModule(form, mod, on))}
+            />
+          </div>
+        ))}
       </div>
 
       <div className="card">
@@ -337,7 +350,7 @@ export function ParamsPage({
                   value={item.mod}
                   onChange={(e) => onUpdateExtra(item.id, 'mod', e.target.value)}
                 >
-                  {MODULES.filter((mod) => available(mod) || mod === item.mod).map((mod) => (
+                  {PARAM_MODULES.filter((mod) => available(mod) || mod === item.mod).map((mod) => (
                     <option key={mod} disabled={!available(mod)} value={mod}>{mod}</option>
                   ))}
                 </select>

@@ -5,7 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
 import { fetchStatus } from '../src/api/bridge.ts';
+import { miscOrderError, readForm, serializeForm, setModule, unloadedSelectedModules } from '../src/api/config.ts';
 import { hasKo } from '../src/api/parser.ts';
 
 function fixture(t) {
@@ -70,6 +72,35 @@ test('refresh reads a synthetic WebView tree without seeding config or running s
   writeFileSync(join(data, 'config.conf'), 'modules=droid_lkm\n');
   assert.equal((await fetchStatus()).savedConfigText, 'modules=droid_lkm');
   assert.equal(readFileSync(join(data, 'config.conf'), 'utf8'), 'modules=droid_lkm\n');
+
+  const kmi = 'android15-6.6';
+  for (const mod of ['droid_lkm_xt', 'ip6table_nat', 'macvlan']) {
+    writeFileSync(join(root, 'bin', kmi, mod + '.ko'), '');
+  }
+  mkdirSync(join(root, 'proc'));
+  const procModules = join(root, 'proc/modules');
+  writeFileSync(procModules, 'ip6table_nat 123 0 - Live 0\nmacvlan_test 234 0 - Live 0\n');
+  const saved = 'kmi=' + kmi + '\nmodules=droid_lkm_misc droid_lkm_xt';
+  writeFileSync(join(data, 'config.conf'), saved);
+  const net = await fetchStatus();
+  const form = readForm(net, 'both');
+  assert.equal(serializeForm(net, form, 'both'), saved);
+  const enabled = setModule(setModule(form, 'ip6table_nat', true), 'macvlan', true);
+  assert.equal(serializeForm(net, enabled, 'both'), saved + ' ip6table_nat macvlan');
+  const standalone = setModule(setModule(enabled, 'droid_lkm_xt', false), 'droid_lkm_misc', false);
+  assert.deepEqual(standalone.modules, ['ip6table_nat', 'macvlan']);
+  assert.equal(miscOrderError(standalone.modules), null);
+  assert.deepEqual(unloadedSelectedModules(net, kmi, standalone.modules), ['macvlan']);
+  assert.deepEqual(unloadedSelectedModules(net, 'android12-5.10', standalone.modules), []);
+  writeFileSync(procModules, 'macvlan 234 - - Live 0\n');
+  assert.deepEqual(unloadedSelectedModules(await fetchStatus(), kmi, standalone.modules), ['ip6table_nat']);
+  writeFileSync(procModules, '');
+  writeFileSync(join(root, 'proc/config.gz'), gzipSync('CONFIG_IP6_NF_NAT=y\nCONFIG_MACVLAN=m\n'));
+  assert.deepEqual(unloadedSelectedModules(await fetchStatus(), kmi, standalone.modules), ['macvlan']);
+  mkdirSync(join(root, 'sys/module/macvlan'), { recursive: true });
+  const native = await fetchStatus();
+  assert.deepEqual(unloadedSelectedModules(native, kmi, standalone.modules), []);
+  assert.deepEqual(native.refs, {});
 });
 
 test('customize.sh migrates legacy config to include droid_lkm_misc once while respecting later opt-out', (t) => {
@@ -204,7 +235,7 @@ test('service.sh strips CRLF and legacy misc params, and surfaces manual-mode mi
 
   const src = readFileSync(new URL('../../module/service.sh', import.meta.url), 'utf8');
   const fns = [
-    'conf_get', 'has_modules', 'find_ko', 'is_optional_mod', 'is_misc_mod',
+    'conf_get', 'has_modules', 'find_ko', 'is_optional_mod',
     'sanitize_misc_params', 'install_with_conf'
   ].map((name) =>
     src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]).join('\n');
@@ -252,7 +283,7 @@ test('service.sh strips stale built-in params for standalone misc and handles st
   const src = readFileSync(new URL('../../module/service.sh', import.meta.url), 'utf8');
   const fns = [
     'conf_get', 'has_modules', 'find_ko', 'detect_modules',
-    'is_optional_mod', 'is_misc_mod', 'sanitize_misc_params', 'install_with_conf'
+    'is_optional_mod', 'sanitize_misc_params', 'install_with_conf'
   ].map((name) =>
     src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]).join('\n');
 
@@ -313,4 +344,35 @@ test('service.sh strips stale built-in params for standalone misc and handles st
   `], { env: { PATH: '/bin:/usr/bin' }, encoding: 'utf8' });
   assert.equal(failHarness('manual').status, 1);
   assert.equal(failHarness('boot').status, 0);
+});
+
+test('service.sh loads network modules independently and skips unavailable or native features', (t) => {
+  const root = fixture(t);
+  for (const name of ['ip6table_nat', 'macvlan']) {
+    writeFileSync(join(root, 'bin/android15-6.6', name + '.ko'), '');
+  }
+  const src = readFileSync(new URL('../../module/service.sh', import.meta.url), 'utf8')
+    .replaceAll('/proc/', root + '/proc/').replaceAll('/sys/', root + '/sys/');
+  const fns = ['conf_get', 'find_ko', 'is_loaded', 'is_optional_mod', 'install_with_conf']
+    .map((name) => src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0]).join('\n');
+  const run = (kmi, fail = '') => {
+    writeFileSync(join(root, 'config.conf'), `kmi=${kmi}\nmodules=ip6table_nat macvlan\n`);
+    const res = spawnSync('sh', ['-c', `
+      ${fns}
+      log() { :; }
+      sanitize_params() { :; }
+      insmod() { basename "$1"; [ "$(basename "$1")" != "$FAIL" ]; }
+      install_with_conf "$MODDIR/config.conf" manual
+    `], { env: { PATH: '/bin:/usr/bin', MODDIR: root, FAIL: fail }, encoding: 'utf8' });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim();
+  };
+  assert.equal(run('android12-5.10'), '');
+  assert.equal(run('android15-6.6'), 'ip6table_nat.ko\nmacvlan.ko');
+  assert.equal(run('android15-6.6', 'ip6table_nat.ko'), 'ip6table_nat.ko\nmacvlan.ko');
+  mkdirSync(join(root, 'proc'));
+  writeFileSync(join(root, 'proc/config.gz'), gzipSync('CONFIG_IP6_NF_NAT=y\n'));
+  assert.equal(run('android15-6.6'), 'macvlan.ko');
+  mkdirSync(join(root, 'sys/module/macvlan'), { recursive: true });
+  assert.equal(run('android15-6.6'), 'already loaded');
 });

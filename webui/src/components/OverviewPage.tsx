@@ -106,16 +106,8 @@ export function OverviewPage({
           : undefined;
     loadedMods.push({ mod: 'droid_lkm', detail: rtDetail });
   }
-  if (snapshot.vendorLoaded) {
-    loadedMods.push({ mod: 'droid_lkm_vendor' });
-  }
-  if (snapshot.miscLoaded) {
-    loadedMods.push({ mod: 'droid_lkm_misc' });
-  }
-  for (const mod of MISC_EXTENSION_MODULES) {
-    if (isModuleLoaded(snapshot, mod)) {
-      loadedMods.push({ mod });
-    }
+  for (const mod of MODULES) {
+    if (mod !== 'droid_lkm' && isModuleLoaded(snapshot, mod)) loadedMods.push({ mod });
   }
 
   const parsedSaved = parseSavedConfig(snapshot.savedConfigText);
@@ -133,7 +125,7 @@ export function OverviewPage({
         return dict.usernsOrderWrong;
     }
   };
-  const anyModLoaded = MODULES.some((m) => isModuleLoaded(snapshot, m));
+  const anyModLoaded = loadedMods.length > 0;
   const miscFeatState = (row?: { state: string }, loaded?: boolean) =>
     row?.state ?? (loaded ? 'loaded' : 'off');
   const displayKmi = snapshot.meta.kmi || parsedSaved.kmi || snapshot.kmis[0] || 'unknown';
@@ -437,9 +429,9 @@ export function OverviewPage({
                   ? dict.manualDescNeedKmi
                   : savedOrderIssue
                     ? savedOrderIssueText(savedOrderIssue)
-                    : snapshot.loaded && pendingLoadMods.length > 0
+                    : anyModLoaded && pendingLoadMods.length > 0
                       ? `${dict.manualDescPending}${pendingLoadMods.join(' ')}`
-                      : snapshot.loaded
+                      : anyModLoaded
                         ? dict.manualDescLoaded
                         : dict.manualDescUnloaded}
             </div>

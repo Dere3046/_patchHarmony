@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import { PARAMS_SCHEMA } from '../i18n.ts';
-import type { ExtraParam, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
+import type { ExtraParam, ModuleName, ParamModule, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
 import { effectiveMainDefaults, harmonizeMainParams } from '../variants/flavor.ts';
 import {
   hasKo,
   MISC_EXTENSION_MODULES,
   MODULES,
+  PARAM_MODULES,
   parseSavedConfig,
   selectKmi
 } from './parser.ts';
@@ -13,7 +14,7 @@ import {
 export interface ConfigForm {
   kmi: string;
   modules: string[];
-  values: Record<ModuleName, Record<string, string>>;
+  values: Record<ParamModule, Record<string, string>>;
   extras: ExtraParam[];
   cleared?: ModuleName[];
 }
@@ -65,6 +66,8 @@ export function isModuleLoaded(snap: StatusSnapshot, mod: ModuleName): boolean {
       return snap.devtmpfsLoaded;
     case 'droid_lkm_userns':
       return snap.usernsLoaded;
+    default:
+      return snap.networkLoaded?.includes(mod) ?? false;
   }
 }
 
@@ -116,7 +119,7 @@ export function fixMiscOrder(form: ConfigForm): ConfigForm {
   return { ...form, modules };
 }
 
-const MODULE_SPECS: Record<ModuleName, ParamSpec[]> = {
+const MODULE_SPECS: Record<ParamModule, ParamSpec[]> = {
   droid_lkm: [...PARAMS_SCHEMA.common, ...PARAMS_SCHEMA.diag],
   droid_lkm_vendor: PARAMS_SCHEMA.vendor,
   droid_lkm_misc: PARAMS_SCHEMA.misc,
@@ -135,7 +138,7 @@ export function extraParamError(extras: ExtraParam[]): 'whitespace' | 'duplicate
   return null;
 }
 
-function paramTokens(mod: ModuleName, text: string) {
+function paramTokens(mod: ParamModule, text: string) {
   return text.split(/\s+/).filter(Boolean).map((raw) => {
     const eq = raw.indexOf('=');
     const key = eq < 0 ? raw : raw.slice(0, eq);
@@ -158,7 +161,7 @@ function defaults(schema: ParamSpec[]) {
   return Object.fromEntries(schema.map((p) => [p.key, p.def]));
 }
 
-function defaultValues(backends: PidBackendMask): Record<ModuleName, Record<string, string>> {
+function defaultValues(backends: PidBackendMask): Record<ParamModule, Record<string, string>> {
   return {
     droid_lkm: effectiveMainDefaults(backends),
     droid_lkm_vendor: defaults(PARAMS_SCHEMA.vendor),
@@ -174,7 +177,7 @@ export function readForm(snap: StatusSnapshot, backends: PidBackendMask): Config
   const kmi = selectKmi(snap.kmis, saved.kmi, snap.meta.kmi);
   const values = defaultValues(backends);
   const extras: ExtraParam[] = [];
-  for (const mod of MODULES) {
+  for (const mod of PARAM_MODULES) {
     for (const { key, val, spec } of paramTokens(mod, saved[mod])) {
       if (!key || val === undefined) continue;
       if (spec) values[mod][key] = formValue(spec, val);
@@ -209,7 +212,7 @@ export function resetForm(snap: StatusSnapshot, form: ConfigForm, backends: PidB
   const modules = MODULES.filter((mod) => hasKo(snap.kos, form.kmi, mod));
   const other = form.modules.filter((m) => !modules.some((mod) => mod === m));
   const values = defaultValues(backends);
-  for (const mod of MODULES) if (!modules.includes(mod)) values[mod] = form.values[mod];
+  for (const mod of PARAM_MODULES) if (!modules.includes(mod)) values[mod] = form.values[mod];
   const extras = form.extras.filter((p) => !modules.includes(p.mod));
   return { ...form, modules: [...modules, ...other], values, extras, cleared: modules };
 }
@@ -249,7 +252,7 @@ export function serializeForm(snap: StatusSnapshot, form: ConfigForm, backends: 
 
   // Patch only edited tokens. A schema-based rewrite would lose explicit
   // defaults, bare flags, future keys and even whole third-party modules.
-  for (const mod of MODULES) {
+  for (const mod of PARAM_MODULES) {
     const values = form.values[mod];
     const tokens = paramTokens(mod, saved[mod]);
     const changed = new Set(

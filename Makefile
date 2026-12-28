@@ -28,7 +28,34 @@ DLC_VENDOR_OBJS := src/compat/vendor/compat_main.o src/compat/vendor/ghost.o \
 	src/hook/ds_hook.o
 droid_lkm_vendor-y := $(DLC_VENDOR_OBJS) $(DEPS_OBJS_ALL)
 
-# third ko group in the same Kbuild: container scoped kernel features stock GKI
+# The outer audit target must use the same feature selection as Kbuild.
+ifeq ($(KERNELRELEASE),)
+-include $(KDIR)/include/config/auto.conf
+endif
+
+# Use each target's own drivers, independently of the misc service host.
+ifneq ($(filter 5.10 5.15 6.1 6.6 6.12 6.18 7.3,$(VENDOR_VER)),)
+ifneq ($(filter 5.10 5.15,$(VENDOR_VER)),)
+# Legacy Clang CFI requires direct calls through the exported interfaces.
+NET_CFLAGS := -DDS_NET_DIRECT
+else
+NET_DEPS := $(DEPS_OBJS_KallRecon)
+endif
+
+NET_IP6TABLES := $(if $(filter 6.12 6.18 7.3,$(VENDOR_VER)),$(CONFIG_IP6_NF_IPTABLES_LEGACY),$(CONFIG_IP6_NF_IPTABLES))
+ifeq ($(CONFIG_IP6_NF_NAT):$(NET_IP6TABLES):$(CONFIG_NF_NAT),:y:y)
+obj-m += ip6table_nat.o
+ip6table_nat-y := src/net/ip6table_nat.o $(NET_DEPS)
+CFLAGS_src/net/ip6table_nat.o += -I$(srctree) $(NET_CFLAGS)
+endif
+ifeq ($(CONFIG_MACVLAN):$(CONFIG_NETDEVICES):$(CONFIG_NET_CORE),:y:y)
+obj-m += macvlan.o
+macvlan-y := src/net/macvlan.o $(NET_DEPS)
+CFLAGS_src/net/macvlan.o += -I$(srctree) $(NET_CFLAGS) -DCONFIG_MACVLAN_MODULE=1
+endif
+endif
+
+# Misc modules in the same Kbuild: container scoped kernel features stock GKI
 # leaves out (devtmpfs, fake userns, xt_addrtype). it starts at 5.15: 5.10
 # predates the ns_common refcount and the owner plumbing the user namespace work
 # is built on, and 6.18 devtmpfs VFS signatures still need porting.
@@ -211,10 +238,7 @@ ccflags-y += -I$(src)/src/misc -I$(src)/src/misc/xt -I$(src)/src/misc/userns
 ccflags-y += -I$(src)/src/misc/devtmpfs
 ccflags-y += $(addprefix -I$(src)/,$(DEPS_INCS_ALL))
 
-# devtmpfs is the one file that reaches into the target kernel's own tree, for
-# drivers/base/base.h. scoped to it, so the other two ko's keep resolving headers
-# the way they always have. kbuild keys a per-file flag on the path relative to
-# $(obj), not on the basename, and every source here lives in a subdirectory
+# Only devtmpfs needs drivers/base/base.h from the target kernel.
 CFLAGS_src/misc/devtmpfs/devtmpfs.o += -I$(KDIR)/source
 
 # 6.18 turns on -Wmissing-prototypes, and this module both defines kernel
@@ -240,9 +264,14 @@ endif
 # ccflags-y += -DHK_NO_PA
 ccflags-y += -DCONFIG_KERNSC_PATCH -DCONFIG_KERNSC_DISCOVER
 
+# Allow testing the network drivers alone on a prepared Android kernel tree.
+ifeq ($(DROID_LKM_NET_ONLY),1)
+obj-m := $(filter ip6table_nat.o macvlan.o,$(obj-m))
+endif
+
 .PHONY: all clean module audit-ko
 all:
-	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y) $(droid_lkm_misc-y) $(droid_lkm_xt-y) $(droid_lkm_devtmpfs-y) $(droid_lkm_userns-y))))
+	@mkdir -p $(sort $(dir $(addprefix $(ODIR)/,$(droid_lkm-y) $(droid_lkm_vendor-y) $(droid_lkm_misc-y) $(droid_lkm_xt-y) $(droid_lkm_devtmpfs-y) $(droid_lkm_userns-y) $(ip6table_nat-y) $(macvlan-y))))
 	# 6.18 kbuild derives src from srcroot, older kernels ignore it
 	$(MAKE) -C $(KDIR) M=$(ODIR) src=$(MDIR) srcroot=$(MDIR) modules
 clean:

@@ -32,6 +32,28 @@ until reboot because the kernel can still hold uncounted references. The
 system-wide limit is 4096 per boot; further creation fails with `ENOSPC`.
 Check `pidns objects` in `/proc/droid_lkm/features` before long runs.
 
+## Optional network modules
+
+All eight targets above can build two modules independently of `droid_lkm_misc`
+and `droid_lkm_xt`. Each uses the matching kernel source in the DDK. The build
+skips a driver if the kernel already supplies it (`y` or `m`) or lacks its
+prerequisites.
+
+- `ip6table_nat.ko` provides the IPv6 `nat` table for legacy ip6tables. It
+  requires legacy IPv6 tables and `NF_NAT`. Targets such as `MASQUERADE` need
+  separate kernel support. Check the table with `ip6tables-legacy -t nat -S`.
+- `macvlan.ko` lets you create virtual interfaces with distinct MAC addresses
+  on one parent interface. Inspect them with `ip -d link show type macvlan`.
+
+Existing configurations keep their selections. If upgrading from a build
+with NAT in `droid_lkm_xt`, enable `ip6table_nat` separately in WebUI or add
+it to the `modules=` line. The loader skips detected built-in or loaded drivers.
+
+For a manual network-only build on a prepared Android 18 7.3 tree, run
+`make VER=android18-7.3 KDIR=/path/to/kernel/build DROID_LKM_NET_ONLY=1`.
+The CI packages cover the eight targets above. Device compatibility depends
+on the kernel's symbols, module versions and signing policy.
+
 ## Configuration and read-only diagnostics
 
 WebUI lists payloads for the selected KMI. Switches apply to the next load;

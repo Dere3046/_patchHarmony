@@ -13,7 +13,7 @@ import type {
   StatusSnapshot
 } from '../types';
 import { getCompiledFlavor } from '../variants/flavor.ts';
-import { hasKo, parseMiscStatus, parseSavedConfig, selectKmi } from './parser.ts';
+import { hasKo, NETWORK_MODULES, parseMiscStatus, parseSavedConfig, selectKmi } from './parser.ts';
 
 function mockMisc(exts: { xt: boolean; devtmpfs: boolean; userns: boolean }) {
   return parseMiscStatus([
@@ -128,7 +128,8 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
         'droid_lkm_misc.ko',
         'droid_lkm_xt.ko',
         'droid_lkm_devtmpfs.ko',
-        'droid_lkm_userns.ko'
+        'droid_lkm_userns.ko',
+        ...NETWORK_MODULES.map((mod) => mod + '.ko')
       ],
       loaded: true,
       vendorLoaded: true,
@@ -327,7 +328,8 @@ function makeScenarioSnapshot(key: ScenarioKey, flavor: ResolvedFlavor): StatusS
         'droid_lkm_misc.ko',
         'droid_lkm_xt.ko',
         'droid_lkm_devtmpfs.ko',
-        'droid_lkm_userns.ko'
+        'droid_lkm_userns.ko',
+        ...NETWORK_MODULES.map((mod) => mod + '.ko')
       ],
       loaded: false,
       vendorLoaded: false,
@@ -488,6 +490,11 @@ class MockBackend {
       this.moduleLogs.push(
         `11-21 00:49:20 [manual] insmod droid_lkm_vendor params=[${conf.droid_lkm_vendor}] rc=0`
       );
+    }
+    for (const mod of NETWORK_MODULES) {
+      if (!conf.modules.includes(mod) || !hasKo(snap.kos, kmi, mod) || snap.networkLoaded?.includes(mod)) continue;
+      (snap.networkLoaded ??= []).push(mod);
+      this.moduleLogs.push(`11-21 00:49:20 [manual] insmod ${mod} params=[] rc=0`);
     }
     if (!wasMisc && wantMisc) {
       snap.miscLoaded = true;
