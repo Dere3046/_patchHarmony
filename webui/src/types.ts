@@ -128,7 +128,9 @@ export interface StatusSnapshot {
   loaded: boolean;
   vendorLoaded: boolean;
   devtmpfsLoaded: boolean;
-  refs?: Partial<Record<ModuleName, number>>;
+  loadedModules?: string[];
+  registryText?: string;
+  refs?: Record<string, number>;
   ghostStats?: Record<string, string>;
   ddlStats?: Record<string, string>;
   savedConfigText: string;

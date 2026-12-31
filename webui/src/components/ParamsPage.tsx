@@ -10,7 +10,8 @@ import {
   setModule,
   type ConfigForm
 } from '../api/config';
-import { hasKo, MODULES } from '../api/parser';
+import { hasKo } from '../api/parser';
+import { moduleDisplayLabel, parseModuleRegistry, resolveVisibleTree } from '../api/registry';
 import { getLangStrings, PARAMS_SCHEMA, SUBMODULE_SPECS } from '../i18n';
 import type { Lang, ModuleName, ParamSpec, PidBackendMask, StatusSnapshot } from '../types';
 import { ChevronIcon, CloseIcon } from './Icons';
@@ -54,12 +55,23 @@ export function ParamsPage({
   const [treeOpen, setTreeOpen] = useState(false);
   const { kmi: selectedKmi, modules, extras: extraParams, values } = form;
   const formMain = values.droid_lkm;
-  const available = (mod: ModuleName) => hasKo(snapshot.kos, selectedKmi, mod);
-  const availCount = MODULES.filter(available).length;
+  const available = (mod: string) => hasKo(snapshot.kos, selectedKmi, mod);
+  const { registry } = parseModuleRegistry(snapshot.registryText);
+  const visibleTree = resolveVisibleTree(
+    registry,
+    (id) => available(id) || isModuleLoaded(snapshot, id)
+  );
+  const hasMain = visibleTree.visibleIds.has('droid_lkm');
+  const mainEntry = visibleTree.byId.get('droid_lkm');
+  const mainLabel = mainEntry ? moduleDisplayLabel(mainEntry, lang) : dict.mainModLabel;
+  const visibleSubs = hasMain ? visibleTree.childrenOf('droid_lkm') : [];
+  const visibleSubIds = visibleSubs.map((sub) => sub.id);
+  const extraRoots = visibleTree.roots.filter((r) => r.id !== 'droid_lkm');
+  const availCount = visibleTree.all.filter((entry) => available(entry.id)).length;
   const availText = zh ? `${availCount} 可用` : `${availCount} available`;
-  const selectedSubCount = SUBMODULE_SPECS.filter((sub) => modules.includes(sub.id)).length;
+  const selectedSubCount = visibleSubs.filter((sub) => modules.includes(sub.id)).length;
   const multiKmi = snapshot.kmis.length > 1;
-  const hasSelection = MODULES.some((mod) => available(mod) && modules.includes(mod));
+  const hasSelection = visibleTree.all.some((entry) => available(entry.id) && modules.includes(entry.id));
   const loadedBadge = (loaded: boolean) =>
     loaded && <span className="chip chip-info">{dict.badges.loaded}</span>;
   const extraIssue = extraParamError(extraParams);
@@ -185,78 +197,150 @@ export function ParamsPage({
             <KmiSelect options={snapshot.kmis} value={selectedKmi} onChange={onSelectKmi} disabled={busy} />
           </div>
         )}
-        <div className="mod-root-card">
-          <div className="mod-root-row">
-            <div className="mod-root-left">
-              <button
-                type="button"
-                className="tree-toggle-btn"
-                aria-expanded={treeOpen}
-                aria-label={treeOpen ? dict.collapseTree : dict.expandTree}
-                onClick={() => setTreeOpen((v) => !v)}
-              >
-                <span className={`tree-chev ${treeOpen ? '' : 'collapsed'}`}>
-                  <ChevronIcon size={18} />
-                </span>
-              </button>
-              <div className="row-info">
-                <div className="row-label">
-                  <span>{dict.mainModLabel}</span>
-                  {dict.mainModLabel !== 'droid_lkm' && (
-                    <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-                      droid_lkm
-                    </span>
+        {hasMain ? (
+          <>
+            <div className="mod-root-card">
+              <div className="mod-root-row">
+                <div className="mod-root-left">
+                  {visibleSubs.length > 0 && (
+                    <button
+                      type="button"
+                      className="tree-toggle-btn"
+                      aria-expanded={treeOpen}
+                      aria-label={treeOpen ? dict.collapseTree : dict.expandTree}
+                      onClick={() => setTreeOpen((v) => !v)}
+                    >
+                      <span className={`tree-chev ${treeOpen ? '' : 'collapsed'}`}>
+                        <ChevronIcon size={18} />
+                      </span>
+                    </button>
                   )}
-                  {activeBackends === 'native' && <span className="chip chip-ok">native</span>}
-                  {activeBackends === 'both' && <span className="chip chip-info">main&amp;native</span>}
-                  {!treeOpen && (
-                    <span className="chip chip-muted">{`${selectedSubCount}/${SUBMODULE_SPECS.length}`}</span>
-                  )}
+                  <div className="row-info">
+                    <div className="row-label">
+                      <span>{mainLabel}</span>
+                      {mainLabel !== 'droid_lkm' && (
+                        <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                          droid_lkm
+                        </span>
+                      )}
+                      {activeBackends === 'native' && <span className="chip chip-ok">native</span>}
+                      {activeBackends === 'both' && <span className="chip chip-info">main&amp;native</span>}
+                      {!treeOpen && visibleSubs.length > 0 && (
+                        <span className="chip chip-muted">{`${selectedSubCount}/${visibleSubs.length}`}</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="mod-item-actions">
+                  {loadedBadge(snapshot.loaded)}
+                  <MduiSwitch
+                    checked={modules.includes('droid_lkm')}
+                    disabled={busy || !available('droid_lkm')}
+                    onChange={(on) => onChange(setModule(form, 'droid_lkm', on, visibleSubIds))}
+                  />
                 </div>
               </div>
             </div>
-            <div className="mod-item-actions">
-              {loadedBadge(snapshot.loaded)}
-              <MduiSwitch
-                checked={modules.includes('droid_lkm')}
-                disabled={busy || !available('droid_lkm')}
-                onChange={(on) => onChange(setModule(form, 'droid_lkm', on))}
-              />
-            </div>
-          </div>
-        </div>
-        <div className={`mod-tree-collapse ${treeOpen ? 'open' : ''}`} aria-hidden={!treeOpen}>
-          <div className="mod-tree-collapse-inner">
-            <div className="mod-tree-children">
-              {SUBMODULE_SPECS.map((sub) => {
-                const avail = available(sub.id) && available('droid_lkm');
-                return (
-                  <div className={`mod-tree-item ${avail ? '' : 'dim'}`} key={sub.id}>
+            {visibleSubs.length > 0 && (
+              <div className={`mod-tree-collapse ${treeOpen ? 'open' : ''}`} aria-hidden={!treeOpen}>
+                <div className="mod-tree-collapse-inner">
+                  <div className="mod-tree-children">
+                    {visibleSubs.map((sub) => {
+                      const subLabel = moduleDisplayLabel(sub, lang);
+                      const avail = available(sub.id) && available('droid_lkm');
+                      return (
+                        <div className="mod-tree-item" key={sub.id}>
+                          <div className="row-info">
+                            <div className="row-label">
+                              <span>{subLabel}</span>
+                              {subLabel !== sub.id && (
+                                <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                                  {sub.id}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="mod-item-actions">
+                            {loadedBadge(isModuleLoaded(snapshot, sub.id))}
+                            <MduiSwitch
+                              checked={modules.includes(sub.id)}
+                              disabled={busy || !avail}
+                              onChange={(on) => onChange(setModule(form, sub.id, on))}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </>
+        ) : extraRoots.length === 0 ? (
+          <div className="row-desc">{dict.missingKo}</div>
+        ) : null}
+        {extraRoots.map((root) => {
+          const rootLabel = moduleDisplayLabel(root, lang);
+          const rootKids = visibleTree.childrenOf(root.id);
+          return (
+            <div key={root.id} style={{ marginTop: hasMain ? '10px' : '0' }}>
+              <div className="mod-root-card">
+                <div className="mod-root-row">
+                  <div className="mod-root-left">
                     <div className="row-info">
                       <div className="row-label">
-                        <span>{sub.label[lang]}</span>
-                        {sub.label[lang] !== sub.id && (
+                        <span>{rootLabel}</span>
+                        {rootLabel !== root.id && (
                           <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-                            {sub.id}
+                            {root.id}
                           </span>
                         )}
                       </div>
-                      {!available(sub.id) && <div className="row-desc">{dict.missingKo}</div>}
-                    </div>
-                    <div className="mod-item-actions">
-                      {loadedBadge(isModuleLoaded(snapshot, sub.id))}
-                      <MduiSwitch
-                        checked={modules.includes(sub.id)}
-                        disabled={busy || !avail}
-                        onChange={(on) => onChange(setModule(form, sub.id, on))}
-                      />
                     </div>
                   </div>
-                );
-              })}
+                  <div className="mod-item-actions">
+                    {loadedBadge(isModuleLoaded(snapshot, root.id))}
+                    <MduiSwitch
+                      checked={modules.includes(root.id)}
+                      disabled={busy || !available(root.id)}
+                      onChange={(on) => onChange(setModule(form, root.id, on))}
+                    />
+                  </div>
+                </div>
+              </div>
+              {rootKids.length > 0 && (
+                <div className="mod-tree-children" style={{ marginTop: '6px' }}>
+                  {rootKids.map((child) => {
+                    const childLabel = moduleDisplayLabel(child, lang);
+                    const avail = available(child.id) && available(root.id);
+                    return (
+                      <div className="mod-tree-item" key={child.id}>
+                        <div className="row-info">
+                          <div className="row-label">
+                            <span>{childLabel}</span>
+                            {childLabel !== child.id && (
+                              <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                                {child.id}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="mod-item-actions">
+                          {loadedBadge(isModuleLoaded(snapshot, child.id))}
+                          <MduiSwitch
+                            checked={modules.includes(child.id)}
+                            disabled={busy || !avail}
+                            onChange={(on) => onChange(setModule(form, child.id, on))}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
-        </div>
+          );
+        })}
         <div className="row-desc" style={{ marginTop: '10px' }}>
           {dict.subCascadeHint}
         </div>
@@ -269,7 +353,7 @@ export function ParamsPage({
         {renderGroup(PARAMS_SCHEMA.common, formMain, effectiveMainDefs, changeParam('droid_lkm'))}
       </div>
 
-      {SUBMODULE_SPECS.filter((sub) => sub.params.length > 0 && available(sub.id) && modules.includes(sub.id)).map((sub) => (
+      {SUBMODULE_SPECS.filter((sub) => sub.params.length > 0 && visibleTree.visibleIds.has(sub.id) && available(sub.id) && modules.includes(sub.id)).map((sub) => (
         <div className="card" key={sub.id}>
           <div className="card-title">
             <span>{sub.label[lang]}</span>
@@ -311,7 +395,9 @@ export function ParamsPage({
                   value={item.mod}
                   onChange={(e) => onUpdateExtra(item.id, 'mod', e.target.value)}
                 >
-                  {MODULES.filter((mod) => available(mod) || mod === item.mod).map((mod) => (
+                  {Array.from(
+                    new Set([...visibleTree.all.map((entry) => entry.id), item.mod])
+                  ).map((mod) => (
                     <option key={mod} disabled={!available(mod)} value={mod}>{mod}</option>
                   ))}
                 </select>

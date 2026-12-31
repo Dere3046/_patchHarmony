@@ -5,8 +5,9 @@
 
 import { useState } from 'react';
 import { isModuleLoaded } from '../api/config';
-import { hasKo, MODULES, parseSavedConfig, selectKmi } from '../api/parser';
-import { getLangStrings, SUBMODULE_SPECS } from '../i18n';
+import { hasKo, parseSavedConfig, selectKmi } from '../api/parser';
+import { moduleDisplayLabel, parseModuleRegistry, resolveVisibleTree } from '../api/registry';
+import { getLangStrings } from '../i18n';
 import type { Lang, StatusSnapshot } from '../types';
 import { HoldButton } from './HoldButton';
 import { ChevronIcon } from './Icons';
@@ -77,7 +78,12 @@ export function OverviewPage({
 
   const parsedSaved = parseSavedConfig(snapshot.savedConfigText);
   const activeKmi = selectKmi(snapshot.kmis, parsedSaved.kmi, snapshot.meta.kmi);
-  const anyModLoaded = MODULES.some((m) => isModuleLoaded(snapshot, m));
+  const { registry } = parseModuleRegistry(snapshot.registryText);
+  const visibleTree = resolveVisibleTree(
+    registry,
+    (id) => hasKo(snapshot.kos, activeKmi, id) || isModuleLoaded(snapshot, id)
+  );
+  const anyModLoaded = visibleTree.all.some((entry) => isModuleLoaded(snapshot, entry.id));
 
   const rtBack = f?.runtime.pidnsBackends || snapshot.meta.pidBackends;
   const rtDetail =
@@ -86,9 +92,11 @@ export function OverviewPage({
       : rtBack === 'both'
         ? `both/${f?.runtime.pidnsImpl || 'main'}`
         : undefined;
-  const visibleSubs = SUBMODULE_SPECS.filter(
-    (sub) => hasKo(snapshot.kos, activeKmi, sub.id) || isModuleLoaded(snapshot, sub.id)
-  );
+  const hasMain = visibleTree.visibleIds.has('droid_lkm');
+  const mainEntry = visibleTree.byId.get('droid_lkm');
+  const mainLabel = mainEntry ? moduleDisplayLabel(mainEntry, lang) : dict.mainModLabel;
+  const visibleSubs = hasMain ? visibleTree.childrenOf('droid_lkm') : [];
+  const extraRoots = visibleTree.roots.filter((r) => r.id !== 'droid_lkm');
   const loadedSubCount = visibleSubs.filter((sub) => isModuleLoaded(snapshot, sub.id)).length;
 
   return (
@@ -225,81 +233,144 @@ export function OverviewPage({
           </button>
         </div>
 
-        <div className="mod-root-card">
-          <div className="mod-root-row">
-            <div className="mod-root-left">
-              {visibleSubs.length > 0 && (
-                <button
-                  type="button"
-                  className="tree-toggle-btn"
-                  aria-expanded={treeOpen}
-                  aria-label={treeOpen ? dict.collapseTree : dict.expandTree}
-                  onClick={() => setTreeOpen((v) => !v)}
-                >
-                  <span className={`tree-chev ${treeOpen ? '' : 'collapsed'}`}>
-                    <ChevronIcon size={18} />
-                  </span>
-                </button>
-              )}
-              <div className="row-info">
-                <div className="row-label">
-                  <span className={`status-dot ${snapshot.loaded ? 'ok' : ''}`} />
-                  <span>{dict.mainModLabel}</span>
-                  {dict.mainModLabel !== 'droid_lkm' && (
-                    <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-                      droid_lkm
-                    </span>
+        {hasMain ? (
+          <>
+            <div className="mod-root-card">
+              <div className="mod-root-row">
+                <div className="mod-root-left">
+                  {visibleSubs.length > 0 && (
+                    <button
+                      type="button"
+                      className="tree-toggle-btn"
+                      aria-expanded={treeOpen}
+                      aria-label={treeOpen ? dict.collapseTree : dict.expandTree}
+                      onClick={() => setTreeOpen((v) => !v)}
+                    >
+                      <span className={`tree-chev ${treeOpen ? '' : 'collapsed'}`}>
+                        <ChevronIcon size={18} />
+                      </span>
+                    </button>
                   )}
-                  {rtDetail && <span className="chip chip-info">{rtDetail}</span>}
-                  {!treeOpen && visibleSubs.length > 0 && (
-                    <span className="chip chip-muted">{`${loadedSubCount}/${visibleSubs.length}`}</span>
-                  )}
+                  <div className="row-info">
+                    <div className="row-label">
+                      <span className={`status-dot ${snapshot.loaded ? 'ok' : ''}`} />
+                      <span>{mainLabel}</span>
+                      {mainLabel !== 'droid_lkm' && (
+                        <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                          droid_lkm
+                        </span>
+                      )}
+                      {rtDetail && <span className="chip chip-info">{rtDetail}</span>}
+                      {!treeOpen && visibleSubs.length > 0 && (
+                        <span className="chip chip-muted">{`${loadedSubCount}/${visibleSubs.length}`}</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <span className={`chip ${snapshot.loaded ? 'chip-ok' : 'chip-muted'}`}>
+                  {snapshot.loaded ? dict.badges.running : dict.badges.unloaded}
+                </span>
+              </div>
+            </div>
+
+            {visibleSubs.length ? (
+              <div className={`mod-tree-collapse ${treeOpen ? 'open' : ''}`} aria-hidden={!treeOpen}>
+                <div className="mod-tree-collapse-inner">
+                  <div className="mod-tree-children">
+                    {visibleSubs.map((sub) => {
+                      const subLabel = moduleDisplayLabel(sub, lang);
+                      const loaded = isModuleLoaded(snapshot, sub.id);
+                      const selected = parsedSaved.modules.includes(sub.id);
+                      const pending = !loaded && selected && snapshot.loaded;
+                      const chipCls = loaded ? 'chip-ok' : pending ? 'chip-warn' : 'chip-muted';
+                      const chipText = loaded
+                        ? dict.badges.running
+                        : pending
+                          ? dict.badges.pending
+                          : dict.badges.unloaded;
+                      return (
+                        <div className="mod-tree-item" key={sub.id}>
+                          <div className="row-info">
+                            <div className="row-label">
+                              <span className={`status-dot ${loaded ? 'ok' : pending ? 'warn' : ''}`} />
+                              <span>{subLabel}</span>
+                              {subLabel !== sub.id && (
+                                <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                                  {sub.id}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <span className={`chip ${chipCls}`}>{chipText}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
-            </div>
-            <span className={`chip ${snapshot.loaded ? 'chip-ok' : 'chip-muted'}`}>
-              {snapshot.loaded ? dict.badges.running : dict.badges.unloaded}
-            </span>
-          </div>
-        </div>
+            ) : (
+              <div className="row-desc" style={{ marginTop: '10px' }}>{dict.noSubForKmi}</div>
+            )}
+          </>
+        ) : extraRoots.length === 0 ? (
+          <div className="row-desc">{dict.missingKo}</div>
+        ) : null}
 
-        {visibleSubs.length ? (
-          <div className={`mod-tree-collapse ${treeOpen ? 'open' : ''}`} aria-hidden={!treeOpen}>
-            <div className="mod-tree-collapse-inner">
-              <div className="mod-tree-children">
-                {visibleSubs.map((sub) => {
-                  const loaded = isModuleLoaded(snapshot, sub.id);
-                  const selected = parsedSaved.modules.includes(sub.id);
-                  const pending = !loaded && selected && snapshot.loaded;
-                  const chipCls = loaded ? 'chip-ok' : pending ? 'chip-warn' : 'chip-muted';
-                  const chipText = loaded
-                    ? dict.badges.running
-                    : pending
-                      ? dict.badges.pending
-                      : dict.badges.unloaded;
-                  return (
-                    <div className="mod-tree-item" key={sub.id}>
-                      <div className="row-info">
-                        <div className="row-label">
-                          <span className={`status-dot ${loaded ? 'ok' : pending ? 'warn' : ''}`} />
-                          <span>{sub.label[lang]}</span>
-                          {sub.label[lang] !== sub.id && (
-                            <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
-                              {sub.id}
-                            </span>
-                          )}
-                        </div>
+        {extraRoots.map((root) => {
+          const rootLabel = moduleDisplayLabel(root, lang);
+          const rootLoaded = isModuleLoaded(snapshot, root.id);
+          const rootKids = visibleTree.childrenOf(root.id);
+          return (
+            <div key={root.id} style={{ marginTop: hasMain ? '10px' : '0' }}>
+              <div className="mod-root-card">
+                <div className="mod-root-row">
+                  <div className="mod-root-left">
+                    <div className="row-info">
+                      <div className="row-label">
+                        <span className={`status-dot ${rootLoaded ? 'ok' : ''}`} />
+                        <span>{rootLabel}</span>
+                        {rootLabel !== root.id && (
+                          <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                            {root.id}
+                          </span>
+                        )}
                       </div>
-                      <span className={`chip ${chipCls}`}>{chipText}</span>
                     </div>
-                  );
-                })}
+                  </div>
+                  <span className={`chip ${rootLoaded ? 'chip-ok' : 'chip-muted'}`}>
+                    {rootLoaded ? dict.badges.running : dict.badges.unloaded}
+                  </span>
+                </div>
               </div>
+              {rootKids.length > 0 && (
+                <div className="mod-tree-children" style={{ marginTop: '6px' }}>
+                  {rootKids.map((child) => {
+                    const childLabel = moduleDisplayLabel(child, lang);
+                    const loaded = isModuleLoaded(snapshot, child.id);
+                    return (
+                      <div className="mod-tree-item" key={child.id}>
+                        <div className="row-info">
+                          <div className="row-label">
+                            <span className={`status-dot ${loaded ? 'ok' : ''}`} />
+                            <span>{childLabel}</span>
+                            {childLabel !== child.id && (
+                              <span className="metric-k" style={{ fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                                {child.id}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span className={`chip ${loaded ? 'chip-ok' : 'chip-muted'}`}>
+                          {loaded ? dict.badges.running : dict.badges.unloaded}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
-        ) : (
-          <div className="row-desc" style={{ marginTop: '10px' }}>{dict.noSubForKmi}</div>
-        )}
+          );
+        })}
       </div>
     </>
   );

@@ -12,6 +12,7 @@ import {
   parseSavedConfig,
   selectKmi
 } from './parser.ts';
+import { parseModuleRegistry, resolveVisibleTree } from './registry.ts';
 
 export interface ConfigForm {
   kmi: string;
@@ -37,7 +38,10 @@ export function canonicalizeModules(modules: string[]): string[] {
   return ordered;
 }
 
-export function isModuleLoaded(snap: StatusSnapshot, mod: ModuleName): boolean {
+export function isModuleLoaded(snap: StatusSnapshot, mod: string): boolean {
+  if (snap.loadedModules) {
+    return snap.loadedModules.includes(mod);
+  }
   switch (mod) {
     case 'droid_lkm':
       return snap.loaded;
@@ -45,6 +49,8 @@ export function isModuleLoaded(snap: StatusSnapshot, mod: ModuleName): boolean {
       return snap.vendorLoaded;
     case 'droid_lkm_devtmpfs':
       return snap.devtmpfsLoaded;
+    default:
+      return false;
   }
 }
 
@@ -52,16 +58,20 @@ export function unloadedSelectedModules(
   snap: StatusSnapshot,
   kmi: string,
   modules: string[]
-): ModuleName[] {
-  const seen = new Set<ModuleName>();
-  const pending: ModuleName[] = [];
+): string[] {
+  const { registry } = parseModuleRegistry(snap.registryText);
+  const tree = resolveVisibleTree(
+    registry,
+    (id) => hasKo(snap.kos, kmi, id) || isModuleLoaded(snap, id)
+  );
+  const seen = new Set<string>();
+  const pending: string[] = [];
   for (const raw of modules) {
-    if (!MODULES.includes(raw as ModuleName)) continue;
-    const mod = raw as ModuleName;
-    if (seen.has(mod)) continue;
-    seen.add(mod);
-    if (!hasKo(snap.kos, kmi, mod)) continue;
-    if (!isModuleLoaded(snap, mod)) pending.push(mod);
+    if (!tree.visibleIds.has(raw)) continue;
+    if (seen.has(raw)) continue;
+    seen.add(raw);
+    if (!hasKo(snap.kos, kmi, raw)) continue;
+    if (!isModuleLoaded(snap, raw)) pending.push(raw);
   }
   return pending;
 }
@@ -129,14 +139,20 @@ export function readForm(snap: StatusSnapshot, backends: PidBackendMask): Config
   return { kmi, modules: saved.modules, values, extras };
 }
 
-export function setModule(form: ConfigForm, mod: ModuleName, on: boolean): ConfigForm {
+export function setModule(
+  form: ConfigForm,
+  mod: string,
+  on: boolean,
+  cascadeOffIds?: string[]
+): ConfigForm {
   if (on === form.modules.includes(mod)) return form;
   let modules = form.modules.filter((m) => m !== mod);
   if (mod === 'droid_lkm') {
     if (on) {
       modules.unshift('droid_lkm');
     } else {
-      modules = modules.filter((m) => !SUB_MODULES.includes(m as SubModuleName));
+      const offSet = new Set<string>([...SUB_MODULES, ...(cascadeOffIds || [])]);
+      modules = modules.filter((m) => !offSet.has(m));
     }
   } else if (on) {
     if (!modules.includes('droid_lkm')) modules.unshift('droid_lkm');
@@ -146,12 +162,15 @@ export function setModule(form: ConfigForm, mod: ModuleName, on: boolean): Confi
 }
 
 export function resetForm(snap: StatusSnapshot, form: ConfigForm, backends: PidBackendMask): ConfigForm {
-  const modules = MODULES.filter((mod) => hasKo(snap.kos, form.kmi, mod));
-  const other = form.modules.filter((m) => !modules.some((mod) => mod === m));
+  const { registry } = parseModuleRegistry(snap.registryText);
+  const tree = resolveVisibleTree(registry, (id) => hasKo(snap.kos, form.kmi, id));
+  const modules = tree.all.map((entry) => entry.id);
+  const knownReset = modules.filter((id): id is ModuleName => MODULES.includes(id as ModuleName));
+  const other = form.modules.filter((m) => !modules.includes(m));
   const values = defaultValues(backends);
-  for (const mod of MODULES) if (!modules.includes(mod)) values[mod] = form.values[mod];
-  const extras = form.extras.filter((p) => !modules.includes(p.mod));
-  return { ...form, modules: [...modules, ...other], values, extras, cleared: modules };
+  for (const mod of MODULES) if (!knownReset.includes(mod)) values[mod] = form.values[mod];
+  const extras = form.extras.filter((p) => !knownReset.includes(p.mod));
+  return { ...form, modules: [...modules, ...other], values, extras, cleared: knownReset };
 }
 
 // service.sh uses the last assignment keep unrelated lines intact

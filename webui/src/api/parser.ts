@@ -61,7 +61,7 @@ export const MODULES: ModuleName[] = [
   'droid_lkm_devtmpfs'
 ];
 
-export function hasKo(kos: string[], kmi: string, mod: ModuleName): boolean {
+export function hasKo(kos: string[], kmi: string, mod: string): boolean {
   // legacy snapshots carry basenames only never merge across KMI dirs
   return kos.some((path) => path.includes('/'))
     ? kos.includes(`${kmi}/${mod}.ko`)
@@ -296,11 +296,15 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
   const kmis = (sections.kmis || []).map((s) => s.trim()).filter(Boolean);
   const kos = (sections.kos || []).map((s) => s.trim()).filter(Boolean);
   const modLines = (sections.modules || []).map((s) => s.trim()).filter(Boolean);
-  const refs: Partial<Record<ModuleName, number>> = {};
+  const loadedModules: string[] = [];
+  const refs: Record<string, number> = {};
   for (const line of modLines) {
     const [mod, , count] = line.split(/\s+/);
-    if (MODULES.includes(mod as ModuleName) && /^\d+$/.test(count)) refs[mod as ModuleName] = Number(count);
+    if (!mod) continue;
+    if (!loadedModules.includes(mod)) loadedModules.push(mod);
+    if (/^\d+$/.test(count)) refs[mod] = Number(count);
   }
+  const registryText = (sections.registry || []).join('\n').trim();
   const procEntries: Record<string, boolean> = {};
   for (const name of ['pid', 'pid_for_children', 'ipc', 'user', 'uid_map', 'gid_map', 'setgroups']) {
     const visible = optionalFlag(metaKv['proc_' + name]);
@@ -353,6 +357,8 @@ export function parseStatusOutput(rawText: string): StatusSnapshot {
     loaded,
     vendorLoaded,
     devtmpfsLoaded,
+    loadedModules,
+    registryText: registryText || undefined,
     refs,
     ghostStats: vendorStats(activeVendorParams.ghost_stats),
     ddlStats: vendorStats(activeVendorParams.ddl_stats),
