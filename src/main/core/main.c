@@ -91,13 +91,7 @@ static unsigned long __nocfi droid_lkm_hk_resolve(const char *name)
 	return droid_lkm_sym(name);
 }
 
-/*
- * the write path is chosen once, here. the slot path stores through an alias this
- * module maps itself, and MediaTek kernel protection trips on that store on this
- * device, which is what took it down, so the kernel's own primitive is the path
- * every write takes. the slot_on parameter brings the slot path back for a
- * kernel that allows it
- */
+/* pin kernel write primitive self mapped alias trips MTK protection */
 static struct hk_env droid_lkm_hk_env = {
 	.size = sizeof(droid_lkm_hk_env),
 	.flags = HK_ENV_F_LM_DIRECT,
@@ -268,4 +262,4 @@ module_exit(droid_lkm_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Droidspaces kernel feature shim for stock GKI");
 MODULE_AUTHOR("dere3046");
-MODULE_VERSION("2.1.1");
+MODULE_VERSION("2.1.2");
