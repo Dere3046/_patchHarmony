@@ -21,34 +21,6 @@ compatibility.
 | **6.12** | Android 16 | `android16-6.12` |
 | **6.18** | Android 17 | `android17-6.18` |
 
-With `CONFIG_PID_NS=n`, the `main` backend retains published PID namespaces
-until reboot because the kernel can still hold uncounted references. The
-system-wide limit is 4096 per boot; further creation fails with `ENOSPC`.
-Check `pidns objects` in `/proc/droid_lkm/features` before long runs.
-
-## Configuration and read-only diagnostics
-
-WebUI lists payloads for the selected KMI. Switches apply to the next load;
-loaded badges and feature states describe the running kernel. Refresh never seeds or overwrites the configuration.
-
-- `/proc/droid_lkm/features` separates PID retention and IPC retirement from
-  readiness. In `resources`, `proc_pin` and `keepalive` are separate references.
-  `unshare_inflight` covers only counted unshare slot paths; `task_ipc_pending`
-  includes task IPC cleanup in progress.
-- `user_ns` in `features` reports **native** support only. Older modules without
-  this row provide no detection result.
-- `/sys/module/droid_lkm_vendor/parameters/{ghost_stats,ddl_stats}` reports
-  actual state, route and slow-path counts (recovered tasks, sentinel returns,
-  bounds skips). DDL reports `absent` when the vendor symbols are unavailable.
-
-These are independent snapshots. **Zero counts do not imply safe unload.**
-Mount visibility is local to the WebUI shell namespace; named proc lookups
-only test visibility. Missing metrics on older modules are not treated as zero.
-
-Packaging requires `readelf`. Each flavor includes `bin/<KMI>/manifest.json`
-with SHA-256, GNU Build ID (`null` if absent) and vermagic for the actual staged
-modules. Run offline tests with `npm --prefix webui test` on Node.js 22.6+.
-
 ## Contributors
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md).
