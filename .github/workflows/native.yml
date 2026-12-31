@@ -32,8 +32,9 @@ jobs:
             image: android15-6.6-20260313
           - kmi: android16-6.12
             image: android16-6.12-20260313
+          # pin kg5 no shipping devices use kg6 yet
           - kmi: android17-6.18
-            image: android17-6.18-20261202
+            image: android17-6.18-kg5
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/ylarod/ddk-min:${{ matrix.image }}

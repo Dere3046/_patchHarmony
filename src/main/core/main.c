@@ -18,6 +18,7 @@
 #include "ds_ipcns.h"
 #include "ds_ipc_compat.h"
 #include "ds_ksym.h"
+#include "ds_kmi_guard.h"
 #include "ds_pidns.h"
 #include "ds_proc.h"
 #include "ds_slot.h"
@@ -99,7 +100,7 @@ static struct hk_env droid_lkm_hk_env = {
 	.write = hk_write_kernel,
 };
 
-static int __init droid_lkm_init(void)
+static noinline int __init droid_lkm_init(void)
 {
 	bool trusted;
 	int ret;
@@ -256,10 +257,18 @@ static void __exit droid_lkm_exit(void)
 	droid_lkm_info("unloaded\n");
 }
 
-module_init(droid_lkm_init);
+static DS_NO_STACK_PROTECTOR int __init droid_lkm_entry(void)
+{
+	if (!ds_kmi_current_ok("droid_lkm")) {
+		return -ENOEXEC;
+	}
+	return droid_lkm_init();
+}
+
+module_init(droid_lkm_entry);
 module_exit(droid_lkm_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Droidspaces kernel feature shim for stock GKI");
 MODULE_AUTHOR("dere3046");
-MODULE_VERSION("2.1.2");
+MODULE_VERSION("2.1.3");

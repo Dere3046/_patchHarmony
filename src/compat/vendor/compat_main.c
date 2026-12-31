@@ -9,6 +9,7 @@
 
 #include "core.h"
 #include "ds_compat.h"
+#include "ds_kmi_guard.h"
 #include "ds_hook.h"
 #include "hk.h"
 #include "hk_patch.h"
@@ -48,7 +49,7 @@ static const struct hk_env dlc_hk_env = {
 	.write = hk_write_kernel,
 };
 
-static int __init droid_lkm_vendor_init(void)
+static noinline int __init droid_lkm_vendor_init(void)
 {
 	int ret;
 
@@ -92,7 +93,15 @@ static void __exit droid_lkm_vendor_exit(void)
 	ds_compat_layout_exit();
 }
 
-module_init(droid_lkm_vendor_init);
+static DS_NO_STACK_PROTECTOR int __init droid_lkm_vendor_entry(void)
+{
+	if (!ds_kmi_current_ok("droid_lkm_vendor")) {
+		return -ENOEXEC;
+	}
+	return droid_lkm_vendor_init();
+}
+
+module_init(droid_lkm_vendor_entry);
 module_exit(droid_lkm_vendor_exit);
 
 MODULE_LICENSE("GPL");

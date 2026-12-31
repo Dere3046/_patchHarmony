@@ -125,21 +125,18 @@ int ds_compat_write(void *dst, unsigned long val)
 		.nofault = true,
 		.verify = true,
 	};
-	int ret;
 
 	if (!dst) {
 		return -EINVAL;
 	}
 
-	ret = hk_write_run(dst, &val, sizeof(val), &w);
-	if (!ret) {
-		return 0;
-	}
-	if (ret != -ENOENT && ret != -EOPNOTSUPP) {
-		return ret;
-	}
-
-	w.slot = HK_SLOT_LIBRARY;
+	/*
+	 * HK_SLOT_LIBRARY fallback disabled custom fixmap trips MTK MKP panic
+	 * let caller fall back to entry hook when HK_SLOT_KERNEL fails
+	 *
+	 * w.slot = HK_SLOT_LIBRARY;
+	 * return hk_write_run(dst, &val, sizeof(val), &w);
+	 */
 	return hk_write_run(dst, &val, sizeof(val), &w);
 }
 
