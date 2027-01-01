@@ -6,7 +6,7 @@ MDIR := $(realpath $(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 # make clean would wipe every target
 ODIR := $(MDIR)/out/$(if $(VER),$(VER),unknown)
 
-DEPS := Type_info KernCall HooKern
+DEPS := Type_info KernCall HooKern kmiguard
 include $(MDIR)/mk/deps.mk
 
 # both ko's link the whole type info reader now
@@ -24,7 +24,7 @@ VENDOR_OPT := $(strip $(if $(filter 5.10 5.15 6.1 6.6 6.12 6.18,$(VENDOR_VER)),m
 obj-$(VENDOR_OPT) += droid_lkm_vendor.o
 DLC_VENDOR_OBJS := src/compat/vendor/compat_main.o src/compat/vendor/ghost.o \
 	src/compat/vendor/ddl_hit.o src/compat/vendor/vendor_syms.o \
-	src/compat/ds_compat.o src/compat/ds_kmi_guard.o \
+	src/compat/ds_compat.o \
 	src/compat/ds_layout_anchor.o \
 	src/hook/ds_hook.o
 droid_lkm_vendor-y := $(DLC_VENDOR_OBJS) $(DEPS_OBJS_ALL)
@@ -55,7 +55,6 @@ endif
 
 droid_lkm-y := src/main/core/main.o src/main/core/ds_features.o \
 	src/hook/ds_hook.o src/compat/ds_compat.o \
-	src/compat/ds_kmi_guard.o \
 	src/compat/ds_layout_anchor.o \
 	$(MUNMAP_UNIT) \
 	src/main/core/ds_ksym.o \
@@ -95,7 +94,6 @@ endif
 
 # CALLER_GUARD relies on wrapper calls returning inside THIS_MODULE.
 ccflags-y += -fno-optimize-sibling-calls
-CFLAGS_REMOVE_src/compat/ds_kmi_guard.o := -fstack-protector -fstack-protector-strong -fstack-protector-all
 ccflags-y += -Wno-declaration-after-statement
 ccflags-y += -Wno-unused-function
 ccflags-y += -Wno-strict-prototypes

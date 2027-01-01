@@ -18,7 +18,7 @@
 #include "ds_ipcns.h"
 #include "ds_ipc_compat.h"
 #include "ds_ksym.h"
-#include "ds_kmi_guard.h"
+#include "kmiguard.h"
 #include "ds_pidns.h"
 #include "ds_proc.h"
 #include "ds_slot.h"
@@ -257,15 +257,7 @@ static void __exit droid_lkm_exit(void)
 	droid_lkm_info("unloaded\n");
 }
 
-static DS_NO_STACK_PROTECTOR int __init droid_lkm_entry(void)
-{
-	if (!ds_kmi_current_ok("droid_lkm")) {
-		return -ENOEXEC;
-	}
-	return droid_lkm_init();
-}
-
-module_init(droid_lkm_entry);
+KMIGUARD_MODULE_INIT(droid_lkm_init);
 module_exit(droid_lkm_exit);
 
 MODULE_LICENSE("GPL");
